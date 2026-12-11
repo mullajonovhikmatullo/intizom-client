@@ -8,6 +8,10 @@ import { DatePicker, InputNumber } from "antd";
 import dayjs from "dayjs";
 import { useTheme } from "@/components/ThemeProvider";
 import { cn } from "@/lib/utils";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { amountSchema } from "@/lib/validation";
 
 interface Props {
   open: boolean;
@@ -15,6 +19,19 @@ interface Props {
   loan?: Loan | null;
   onSave: (data: Omit<Loan, "id" | "createdAt" | "installments"> & { id?: string }) => void | Promise<void>;
 }
+
+const wholeNumber = (label: string, min: number, max: number) =>
+  yup.number().nullable().typeError(`${label} kiriting`).required(`${label} kiriting`)
+    .integer("Butun son kiriting").min(min, `Kamida ${min}`).max(max, `Ko'pi bilan ${max}`);
+
+const loanSchema = yup.object({
+  title: yup.string().trim().required("Kredit nomini kiriting").max(180, "Nom juda uzun"),
+  totalMonths: wholeNumber("Oylar sonini", 1, 120),
+  paymentDay: wholeNumber("Kunni", 1, 31),
+  monthlyPayment: amountSchema,
+  startDate: yup.string().required("Sanani tanlang"),
+  note: yup.string().max(1000, "Izoh juda uzun"),
+});
 
 const CURRENCIES = [
   { label: "so'm", value: " so'm" },
@@ -31,6 +48,9 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
   const [startDate, setStartDate] = useState<string>(dayjs().format("YYYY-MM-DD"));
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
+  const { errors, validate, reset } = useFormValidation(loanSchema, {
+    title, totalMonths, paymentDay, monthlyPayment, startDate, note,
+  });
 
   useEffect(() => {
     if (open) {
@@ -42,19 +62,16 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
       setStartDate(loan?.startDate ?? dayjs().format("YYYY-MM-DD"));
       setNote(loan?.note ?? "");
       setSaving(false);
+      reset();
     }
-  }, [open, loan, settings.currency]);
+  }, [open, loan, settings.currency, reset]);
 
   const isUsd = currency === "$";
 
-  const valid =
-    title.trim().length > 0 &&
-    !!totalMonths && totalMonths > 0 &&
-    !!monthlyPayment && monthlyPayment > 0 &&
-    !!paymentDay && paymentDay >= 1 && paymentDay <= 31;
+
 
   const submit = async () => {
-    if (!valid) return;
+    if (!validate()) return;
     setSaving(true);
     try {
       await onSave({
@@ -81,20 +98,23 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
         <DialogHeader>
           <DialogTitle>{loan ? "Kreditni tahrirlash" : "Yangi kredit"}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 pt-2">
+        <form noValidate className="space-y-3 pt-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div className="space-y-2">
-            <Label htmlFor="l-title">Nomi</Label>
+            <Label htmlFor="l-title" required>Nomi</Label>
             <Input
               id="l-title"
               placeholder="mas. Uzcard kredit"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              aria-invalid={!!errors.title}
+              aria-describedby="l-title-error"
             />
+            <FieldError id="l-title-error" message={errors.title} className="!mt-1" />
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-2">
-              <Label>Necha oyga</Label>
+              <Label required>Necha oyga</Label>
               <InputNumber
                 min={1}
                 max={120}
@@ -103,10 +123,12 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
                 addonAfter="oy"
                 size="large"
                 style={{ width: "100%" }}
+                status={errors.totalMonths ? "error" : undefined}
               />
+              <FieldError message={errors.totalMonths} className="!mt-1" />
             </div>
             <div className="space-y-2 col-span-2">
-              <Label>To'lov kuni</Label>
+              <Label required>To'lov kuni</Label>
               <InputNumber
                 min={1}
                 max={31}
@@ -116,13 +138,15 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
                 addonAfter="-kuni"
                 size="large"
                 style={{ width: "100%" }}
+                status={errors.paymentDay ? "error" : undefined}
               />
+              <FieldError message={errors.paymentDay} className="!mt-1" />
             </div>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <Label>Oylik to'lov</Label>
+              <Label required>Oylik to'lov</Label>
               <div className="flex overflow-hidden rounded-lg border border-border">
                 {CURRENCIES.map((c) => (
                   <button
@@ -157,46 +181,53 @@ export function LoanDialog({ open, onOpenChange, loan, onSave }: Props) {
               addonAfter={!isUsd ? "so'm" : undefined}
               size="large"
               style={{ width: "100%" }}
+              status={errors.monthlyPayment ? "error" : undefined}
             />
+            <FieldError message={errors.monthlyPayment} className="!mt-1" />
           </div>
 
           <div className="space-y-2">
-            <Label>Boshlanish sanasi</Label>
+            <Label required>Boshlanish sanasi</Label>
             <DatePicker
               value={dayjs(startDate, "YYYY-MM-DD")}
               format="DD.MM.YYYY"
               size="large"
               onChange={(val) => val && setStartDate(val.format("YYYY-MM-DD"))}
               style={{ width: "100%" }}
-              getPopupContainer={(trigger) => trigger.parentElement!}
               allowClear={false}
+              status={errors.startDate ? "error" : undefined}
             />
+            <FieldError message={errors.startDate} className="!mt-1" />
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="l-note">Izoh (ixtiyoriy)</Label>
+            <Label htmlFor="l-note">Izoh</Label>
             <Input
               id="l-note"
               placeholder="mas. Telefon uchun"
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              aria-invalid={!!errors.note}
             />
+            <FieldError message={errors.note} className="!mt-1" />
           </div>
 
-          {totalMonths && monthlyPayment ? (
-            <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-              Jami:{" "}
-              <span className="font-semibold text-foreground tabular-nums">
-                {isUsd
+          {/* Always shown (a dash until both numbers are in), so the dialog never grows as you type. */}
+          <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+            Jami:{" "}
+            <span className="font-semibold text-foreground tabular-nums">
+              {totalMonths && monthlyPayment
+                ? isUsd
                   ? `$${(totalMonths * monthlyPayment).toFixed(2)}`
-                  : `${Math.round(totalMonths * monthlyPayment).toLocaleString()}${currency}`}
-              </span>
-            </div>
-          ) : null}
-        </div>
+                  : `${Math.round(totalMonths * monthlyPayment).toLocaleString()}${currency}`
+                : "—"}
+            </span>
+          </div>
+          <button type="submit" hidden />
+        </form>
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={saving}>Bekor qilish</Button>
-          <Button onClick={submit} disabled={!valid || saving}>
+          <Button onClick={submit} disabled={saving}>
             {saving ? "Saqlanmoqda..." : loan ? "Saqlash" : "Qo'shish"}
           </Button>
         </DialogFooter>

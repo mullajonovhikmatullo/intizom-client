@@ -1,10 +1,21 @@
-import { apiPaginatedRequest, apiRequest } from "./api";
+import { apiPage, apiPaginatedRequest, apiRequest } from "./api";
 import { Expense, ExpenseBudget } from "./types";
 
 type ExpensePayload = Omit<Expense, "id" | "createdAt">;
 
 export async function fetchExpenses() {
   return apiPaginatedRequest<Expense>("/expenses");
+}
+
+/** Every expense dated from `from` to `to` (YYYY-MM-DD, both inclusive). */
+export async function fetchExpensesInRange(from: string, to: string) {
+  return apiPaginatedRequest<Expense>(`/expenses?from=${from}&to=${to}`);
+}
+
+/** How many expenses the user has in total, without loading them. */
+export async function fetchExpenseCount() {
+  const page = await apiPage<Expense>("/expenses", { limit: 1 });
+  return page.total;
 }
 
 export async function createExpense(data: ExpensePayload) {

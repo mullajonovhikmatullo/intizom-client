@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from "react";
 import { AppHeader } from "@/components/AppHeader";
 import { Button } from "@/components/ui/button";
 import { Plus, ArrowUpRight, ArrowDownLeft, Scale, HandCoins, Handshake, Landmark, AlarmClock } from "lucide-react";
-import { Debt, DebtPayment, Loan } from "@/lib/types";
+import { Debt, DebtDirection, DebtPayment, Loan, LoanInstallment } from "@/lib/types";
+import { useInfiniteList } from "@/hooks/use-infinite-list";
+import { ListSentinel } from "@/components/ListSentinel";
 import { DebtCard } from "@/components/debts/DebtCard";
 import { DebtDialog } from "@/components/debts/DebtDialog";
 import { LoanCard } from "@/components/loans/LoanCard";
 import { LoanDialog } from "@/components/loans/LoanDialog";
 import { EmptyState } from "@/components/EmptyState";
-import { ListLoading, TabsLoading } from "@/components/DataLoading";
+import { ListLoading } from "@/components/DataLoading";
+import { SkeletonMask } from "@/components/SkeletonMask";
+import { recallLayout, rememberLayout } from "@/lib/layout-cache";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { ApiError, isSessionExpiredError } from "@/lib/api";
@@ -19,7 +23,9 @@ import {
   addDebtPayment as addDebtPaymentApi,
   createDebt,
   deleteDebt as deleteDebtApi,
-  fetchDebts,
+  DebtSummary,
+  fetchDebtPage,
+  fetchDebtSummary,
   setDebtPaid,
   updateDebt,
 } from "@/lib/debts";
@@ -61,16 +67,25 @@ function showDebtFlowError(error: unknown, fallback: string) {
   toast.error(fallback);
 }
 
-// Group unpaid debt amounts by currency
-function sumByCurrency(debts: Debt[]): Map<string, number> {
+/** Server-computed amounts still owed, keyed by currency (zero sums left out). */
+function toCurrencyMap(rows: DebtSummary["borrowed"]["remaining"] | undefined): Map<string, number> {
   const map = new Map<string, number>();
-  debts.filter((d) => !d.isPaid).forEach((d) => {
-    const paid = (d.payments ?? []).reduce((s, p) => s + p.amount, 0);
-    const remaining = Math.max(0, d.amount - paid);
-    map.set(d.currency, (map.get(d.currency) ?? 0) + remaining);
+  rows?.forEach((row) => {
+    if (row.amount > 0) map.set(row.currency, row.amount);
   });
   return map;
 }
+
+/** The server's order for debts: newest first. */
+function compareDebts(a: Debt, b: Debt) {
+  return b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+}
+
+const fetchBorrowedUnpaid = (offset: number, limit: number) => fetchDebtPage("borrowed", false, offset, limit);
+const fetchBorrowedPaid = (offset: number, limit: number) => fetchDebtPage("borrowed", true, offset, limit);
+const fetchLentUnpaid = (offset: number, limit: number) => fetchDebtPage("lent", false, offset, limit);
+const fetchLentPaid = (offset: number, limit: number) => fetchDebtPage("lent", true, offset, limit);
+const onDebtLoadError = (error: unknown) => showDebtFlowError(error, "Qarzlarni yuklab bo'lmadi");
 
 function sumLoansByCurrency(loans: Loan[]): Map<string, number> {
   const map = new Map<string, number>();
@@ -93,42 +108,118 @@ function formatCurrencyMap(map: Map<string, number>, sign = ""): string {
     .join(" • ");
 }
 
+/** While the skeleton shows, the sentinel only holds its place and loads nothing. */
+const noSentinel = () => {};
+
+interface DebtLayout {
+  summary: DebtSummary;
+  borrowed: Debt[];
+  lent: Debt[];
+}
+
+/** Rows kept for the next visit's loading state: one page, enough to fill a screen. */
+const LAYOUT_CACHE_ROWS = 20;
+const placeholderDebt = (id: string, person: string, amount: number): Debt => ({
+  id, person, amount, direction: "borrowed", currency: " so'm", isPaid: false, createdAt: "2026-01-01T00:00:00.000Z",
+});
+const PLACEHOLDER_DEBTS: DebtLayout = {
+  summary: {
+    total: 3,
+    borrowed: { unpaidCount: 3, paidCount: 0, remaining: [{ currency: " so'm", amount: 1500000 }] },
+    lent: { unpaidCount: 0, paidCount: 0, remaining: [] },
+  },
+  borrowed: [
+    placeholderDebt("placeholder-1", "Aziz", 500000),
+    placeholderDebt("placeholder-2", "Dilshod", 300000),
+    placeholderDebt("placeholder-3", "Sardor", 700000),
+  ],
+  lent: [],
+};
+
+/** First-visit stand-in for the loans section: one running loan. */
+function placeholderLoans(): Loan[] {
+  const installments: LoanInstallment[] = Array.from({ length: 12 }, (_, i) => ({
+    id: `placeholder-${i}`,
+    index: i + 1,
+    dueDate: `2026-${String(i + 1).padStart(2, "0")}-15`,
+    paid: i < 3,
+  }));
+  return [{
+    id: "placeholder", title: "Kredit", totalMonths: 12, monthlyPayment: 1000000, paymentDay: 15,
+    currency: " so'm", startDate: "2026-01-15", installments, createdAt: "2026-01-01T00:00:00.000Z",
+  }];
+}
+
 export default function DebtPage() {
   const [section, setSection] = useState<Section>("debts");
+  // Hidden parts are drawn the first time they are opened, then kept, so the
+  // page's first render holds only what is on screen.
+  const [loansSeen, setLoansSeen] = useState(false);
+  const [lentSeen, setLentSeen] = useState(false);
+  useEffect(() => {
+    if (section === "loans") setLoansSeen(true);
+  }, [section]);
 
   // === Debts state ===
-  const [debts, setDebts] = useState<Debt[]>([]);
-  const [loadingDebts, setLoadingDebts] = useState(true);
+  // Four server-paginated lists (open and paid, per direction) that load more on
+  // scroll. Paid ones load only once their section is opened. Totals, counts and
+  // badges come from the server summary, since the lists hold only what was scrolled.
+  const [summary, setSummary] = useState<DebtSummary | null>(null);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Debt | null>(null);
   const [activeTab, setActiveTab] = useState<"borrowed" | "lent">("borrowed");
   const [initialDirection, setInitialDirection] = useState<"borrowed" | "lent">("borrowed");
+  const [paidOpen, setPaidOpen] = useState<Record<DebtDirection, boolean>>({ borrowed: false, lent: false });
+
+  const lists = {
+    borrowed: {
+      unpaid: useInfiniteList({ fetchPage: fetchBorrowedUnpaid, compare: compareDebts, onError: onDebtLoadError }),
+      paid: useInfiniteList({ fetchPage: fetchBorrowedPaid, compare: compareDebts, onError: onDebtLoadError, enabled: paidOpen.borrowed }),
+    },
+    lent: {
+      unpaid: useInfiniteList({ fetchPage: fetchLentUnpaid, compare: compareDebts, onError: onDebtLoadError }),
+      paid: useInfiniteList({ fetchPage: fetchLentPaid, compare: compareDebts, onError: onDebtLoadError, enabled: paidOpen.lent }),
+    },
+  };
+  const listFor = (debt: Debt) => lists[debt.direction][debt.isPaid ? "paid" : "unpaid"];
+  const allLists = [lists.borrowed.unpaid, lists.borrowed.paid, lists.lent.unpaid, lists.lent.paid];
+  const loadingDebts = !summary || lists.borrowed.unpaid.loading || lists.lent.unpaid.loading;
+
+  const refreshSummary = async () => {
+    try {
+      setSummary(await fetchDebtSummary());
+    } catch (error) {
+      showDebtFlowError(error, "Qarzlarni yuklab bo'lmadi");
+    }
+  };
 
   useEffect(() => {
-    let alive = true;
-
-    const loadDebts = async () => {
-      try {
-        const remoteDebts = await fetchDebts();
-        if (alive) setDebts(remoteDebts);
-      } catch (error) {
-        if (alive) showDebtFlowError(error, "Qarzlarni yuklab bo'lmadi");
-      } finally {
-        if (alive) setLoadingDebts(false);
-      }
-    };
-
-    void loadDebts();
-
-    return () => {
-      alive = false;
-    };
+    void refreshSummary();
   }, []);
 
-  const borrowed = useMemo(() => debts.filter((d) => d.direction === "borrowed"), [debts]);
-  const lent = useMemo(() => debts.filter((d) => d.direction === "lent"), [debts]);
-  const borrowedTotals = useMemo(() => sumByCurrency(borrowed), [borrowed]);
-  const lentTotals = useMemo(() => sumByCurrency(lent), [lent]);
+  /** Puts a debt the server just returned into the one list it now belongs to. */
+  const place = (debt: Debt) => {
+    allLists.forEach((list) => list.remove(debt.id));
+    listFor(debt).insert(debt);
+  };
+
+  // While loading, each section draws what it showed last time under a skeleton
+  // mask, so the loading state already has the loaded layout. First visit: placeholders.
+  const [cachedDebts] = useState(() => recallLayout<DebtLayout>("debts") ?? PLACEHOLDER_DEBTS);
+  useEffect(() => {
+    if (loadingDebts) return;
+    rememberLayout<DebtLayout>("debts", {
+      summary,
+      borrowed: lists.borrowed.unpaid.items.slice(0, LAYOUT_CACHE_ROWS),
+      lent: lists.lent.unpaid.items.slice(0, LAYOUT_CACHE_ROWS),
+    });
+  }, [loadingDebts, summary, lists.borrowed.unpaid.items, lists.lent.unpaid.items]);
+  const debtView = loadingDebts
+    ? cachedDebts
+    : { summary, borrowed: lists.borrowed.unpaid.items, lent: lists.lent.unpaid.items };
+
+  const borrowedTotals = useMemo(() => toCurrencyMap(debtView.summary.borrowed.remaining), [debtView.summary]);
+  const lentTotals = useMemo(() => toCurrencyMap(debtView.summary.lent.remaining), [debtView.summary]);
 
   const openNew = (direction: "borrowed" | "lent") => {
     setEditing(null);
@@ -139,8 +230,9 @@ export default function DebtPage() {
   const save = async (data: Omit<Debt, "id" | "createdAt" | "isPaid" | "payments"> & { id?: string }) => {
     if (data.id) {
       try {
-        const updated = await updateDebt(data.id, data);
-        setDebts((arr) => arr.map((d) => (d.id === updated.id ? updated : d)));
+        // An edit can change the direction, so the debt may move to the other tab.
+        place(await updateDebt(data.id, data));
+        void refreshSummary();
         toast.success("Qarz yangilandi");
       } catch (error) {
         showDebtFlowError(error, "Qarzni yangilab bo'lmadi");
@@ -150,8 +242,8 @@ export default function DebtPage() {
     }
 
     try {
-      const created = await createDebt(data);
-      setDebts((arr) => [created, ...arr]);
+      place(await createDebt(data));
+      void refreshSummary();
       toast.success("Qarz qo'shildi");
     } catch (error) {
       showDebtFlowError(error, "Qarzni qo'shib bo'lmadi");
@@ -159,29 +251,35 @@ export default function DebtPage() {
     }
   };
 
-  const remove = async (id: string) => {
-    const previousDebts = debts;
-    setDebts((arr) => arr.filter((d) => d.id !== id));
+  const remove = async (debt: Debt) => {
+    const list = listFor(debt);
+    const saved = list.snapshot();
+    list.remove(debt.id);
     try {
-      await deleteDebtApi(id);
+      await deleteDebtApi(debt.id);
+      void refreshSummary();
       toast.success("Qarz o'chirildi");
     } catch (error) {
-      setDebts(previousDebts);
+      list.restore(saved);
       showDebtFlowError(error, "Qarzni o'chirib bo'lmadi");
     }
   };
 
-  const togglePaid = async (id: string) => {
-    const current = debts.find((d) => d.id === id);
-    if (!current) return;
-    const nextPaid = !current.isPaid;
-    const previousDebts = debts;
-    setDebts((arr) => arr.map((d) => (d.id === id ? { ...d, isPaid: nextPaid } : d)));
+  /** Moves the debt between the open and paid lists at once; undoes it on failure. */
+  const togglePaid = async (debt: Debt) => {
+    const nextPaid = !debt.isPaid;
+    const from = listFor(debt);
+    const to = lists[debt.direction][nextPaid ? "paid" : "unpaid"];
+    const savedFrom = from.snapshot();
+    const savedTo = to.snapshot();
+    from.remove(debt.id);
+    to.insert({ ...debt, isPaid: nextPaid });
     try {
-      const updated = await setDebtPaid(id, nextPaid);
-      setDebts((arr) => arr.map((d) => (d.id === id ? updated : d)));
+      to.update(await setDebtPaid(debt.id, nextPaid));
+      void refreshSummary();
     } catch (error) {
-      setDebts(previousDebts);
+      from.restore(savedFrom);
+      to.restore(savedTo);
       showDebtFlowError(error, "Qarz holatini saqlab bo'lmadi");
     }
   };
@@ -189,7 +287,9 @@ export default function DebtPage() {
   const addPayment = async (id: string, payment: Omit<DebtPayment, "id">) => {
     try {
       const result = await addDebtPaymentApi(id, payment);
-      setDebts((arr) => arr.map((d) => (d.id === id ? result.debt : d)));
+      // A payment that settles the debt marks it paid, which moves it to that list.
+      place(result.debt);
+      void refreshSummary();
       toast.success("To'lov qo'shildi");
     } catch (error) {
       showDebtFlowError(error, "To'lovni qo'shib bo'lmadi");
@@ -202,7 +302,12 @@ export default function DebtPage() {
   const [loadingLoans, setLoadingLoans] = useState(true);
   const [loanOpen, setLoanOpen] = useState(false);
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
-  const loansTotals = useMemo(() => sumLoansByCurrency(loans), [loans]);
+  const [cachedLoans] = useState(() => recallLayout<Loan[]>("loans") ?? placeholderLoans());
+  useEffect(() => {
+    if (!loadingLoans) rememberLayout("loans", loans.slice(0, LAYOUT_CACHE_ROWS));
+  }, [loadingLoans, loans]);
+  const shownLoans = loadingLoans ? cachedLoans : loans;
+  const loansTotals = useMemo(() => sumLoansByCurrency(shownLoans), [shownLoans]);
 
   useEffect(() => {
     let alive = true;
@@ -227,14 +332,14 @@ export default function DebtPage() {
 
   const dueSoonCount = useMemo(() => {
     let c = 0;
-    loans.forEach((l) => {
+    shownLoans.forEach((l) => {
       const next = l.installments.find((i) => !i.paid);
       if (!next) return;
       const dl = differenceInCalendarDays(parseISO(next.dueDate), new Date());
       if (dl <= 1) c++;
     });
     return c;
-  }, [loans]);
+  }, [shownLoans]);
 
   const saveLoan = async (data: Omit<Loan, "id" | "createdAt" | "installments"> & { id?: string }) => {
     if (data.id) {
@@ -302,8 +407,8 @@ export default function DebtPage() {
     }
   };
 
-  const activeLoans = loans.filter((l) => l.installments.some((i) => !i.paid));
-  const finishedLoans = loans.filter((l) => l.installments.every((i) => i.paid));
+  const activeLoans = shownLoans.filter((l) => l.installments.some((i) => !i.paid));
+  const finishedLoans = shownLoans.filter((l) => l.installments.every((i) => i.paid));
 
   useEffect(
     () =>
@@ -352,8 +457,8 @@ export default function DebtPage() {
           >
             <Landmark className="h-4 w-4" />
             Kreditlar
-            {dueSoonCount > 0 && (
-              <span className="ml-0.5 inline-flex items-center gap-0.5 rounded-full bg-warning/20 px-1.5 py-0.5 text-[10px] text-warning-foreground">
+            {!loadingLoans && dueSoonCount > 0 && (
+              <span className="ml-0.5 inline-flex items-center gap-0.5 rounded-full bg-warning/20 px-1.5 py-1 text-[10px] leading-none text-warning-foreground">
                 <AlarmClock className="h-2.5 w-2.5" /> {dueSoonCount}
               </span>
             )}
@@ -364,18 +469,14 @@ export default function DebtPage() {
         {/* Both sections stay mounted and are only hidden, so switching never
             blanks the content or replays mount animations. */}
         <div className="space-y-4" hidden={section !== "debts"}>
+          <SkeletonMask active={loadingDebts} className="space-y-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <SummaryCard label="Mening qarzim" text={formatCurrencyMap(borrowedTotals)} icon={ArrowUpRight} colorClass="text-destructive" bgClass="bg-destructive/10" />
-            <SummaryCard label="Menga tegadi" text={formatCurrencyMap(lentTotals)} icon={ArrowDownLeft} colorClass="text-success" bgClass="bg-success/10" />
+            <SummaryCard label="Menga qaytariladi" text={formatCurrencyMap(lentTotals)} icon={ArrowDownLeft} colorClass="text-success" bgClass="bg-success/10" />
             <NetCard borrowedTotals={borrowedTotals} lentTotals={lentTotals} />
           </div>
 
-          {loadingDebts ? (
-            <div>
-              <TabsLoading />
-              <ListLoading items={4} className="mt-3" />
-            </div>
-          ) : debts.length === 0 ? (
+          {debtView.summary.total === 0 ? (
             <EmptyState
               icon={Handshake}
               title="Qarzlar yo'q"
@@ -392,72 +493,96 @@ export default function DebtPage() {
               }
             />
           ) : (
-            <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "borrowed" | "lent")} className="w-full">
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => {
+                setActiveTab(v as "borrowed" | "lent");
+                if (v === "lent") setLentSeen(true);
+              }}
+              className="w-full"
+            >
               <TabsList className="grid w-full grid-cols-2 rounded-xl">
                 <TabsTrigger value="borrowed" className="rounded-lg">
                   <ArrowUpRight className="mr-1.5 h-4 w-4 shrink-0" />
                   Men oldim
-                  {borrowed.filter((d) => !d.isPaid).length > 0 && (
+                  {debtView.summary.borrowed.unpaidCount > 0 && (
                     <span className="ml-1.5 rounded-full bg-destructive/20 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
-                      {borrowed.filter((d) => !d.isPaid).length}
+                      {debtView.summary.borrowed.unpaidCount}
                     </span>
                   )}
                 </TabsTrigger>
                 <TabsTrigger value="lent" className="rounded-lg">
                   <ArrowDownLeft className="mr-1.5 h-4 w-4 shrink-0" />
                   Men berdim
-                  {lent.filter((d) => !d.isPaid).length > 0 && (
+                  {debtView.summary.lent.unpaidCount > 0 && (
                     <span className="ml-1.5 rounded-full bg-success/20 px-1.5 py-0.5 text-[10px] font-semibold text-success">
-                      {lent.filter((d) => !d.isPaid).length}
+                      {debtView.summary.lent.unpaidCount}
                     </span>
                   )}
                 </TabsTrigger>
               </TabsList>
 
               {(["borrowed", "lent"] as const).map((dir) => {
-                const list = dir === "borrowed" ? borrowed : lent;
+                const { unpaid, paid } = lists[dir];
+                const { unpaidCount, paidCount } = debtView.summary[dir];
+                const unpaidItems = debtView[dir];
+                // Paid debts wait until the open list is fully scrolled; while loading,
+                // judge that from the remembered rows, as the lists hold nothing yet.
+                const moreUnpaid = loadingDebts ? unpaidItems.length < unpaidCount : unpaid.hasMore;
                 const emptyMsg = dir === "borrowed" ? "Hozircha qarz olganlar yo'q." : "Hozircha qarz berganlar yo'q.";
+                const card = (d: Debt) => (
+                  <DebtCard key={d.id} debt={d}
+                    onEdit={() => { setEditing(d); setOpen(true); }}
+                    onDelete={() => remove(d)}
+                    onTogglePaid={() => togglePaid(d)}
+                    onAddPayment={(p) => addPayment(d.id, p)} />
+                );
                 return (
                   <TabsContent key={dir} value={dir} forceMount className="mt-3 space-y-2 data-[state=inactive]:hidden">
-                    {list.length === 0 ? (
+                    {(dir === "borrowed" || lentSeen || activeTab === "lent") && (<>
+                    {unpaidCount === 0 && paidCount === 0 ? (
                       <p className="rounded-xl border border-dashed border-border bg-card/50 p-4 text-center text-sm text-muted-foreground">{emptyMsg}</p>
                     ) : (
                       <>
-                        {list.filter((d) => !d.isPaid).map((d) => (
-                          <DebtCard key={d.id} debt={d}
-                            onEdit={() => { setEditing(d); setOpen(true); }}
-                            onDelete={() => remove(d.id)}
-                            onTogglePaid={() => togglePaid(d.id)}
-                            onAddPayment={(p) => addPayment(d.id, p)} />
-                        ))}
-                        {list.some((d) => d.isPaid) && (
-                          <details className="group">
+                        {unpaidItems.map(card)}
+                        <ListSentinel sentinelRef={loadingDebts ? noSentinel : unpaid.sentinelRef} hasMore={moreUnpaid} loadingMore={unpaid.loadingMore} />
+                        {/* Paid debts wait behind the toggle until the open list is fully scrolled. */}
+                        {paidCount > 0 && !moreUnpaid && (
+                          <details
+                            className="group"
+                            open={paidOpen[dir]}
+                            onToggle={(e) => {
+                              const isOpen = e.currentTarget.open;
+                              setPaidOpen((prev) => (prev[dir] === isOpen ? prev : { ...prev, [dir]: isOpen }));
+                            }}
+                          >
                             <summary className="cursor-pointer list-none py-1 text-xs text-muted-foreground hover:text-foreground">
-                              <span className="group-open:hidden">▶ To'langanlarni ko'rish ({list.filter((d) => d.isPaid).length})</span>
+                              <span className="group-open:hidden">▶ To'langanlarni ko'rish ({paidCount})</span>
                               <span className="hidden group-open:inline">▼ Yashirish</span>
                             </summary>
                             <div className="mt-2 space-y-2">
-                              {list.filter((d) => d.isPaid).map((d) => (
-                                <DebtCard key={d.id} debt={d}
-                                  onEdit={() => { setEditing(d); setOpen(true); }}
-                                  onDelete={() => remove(d.id)}
-                                  onTogglePaid={() => togglePaid(d.id)}
-                                  onAddPayment={(p) => addPayment(d.id, p)} />
-                              ))}
+                              {paid.loading ? <ListLoading items={Math.min(paidCount, 3)} /> : paid.items.map(card)}
+                              {paidOpen[dir] && (
+                                <ListSentinel sentinelRef={paid.sentinelRef} hasMore={paid.hasMore} loadingMore={paid.loadingMore} />
+                              )}
                             </div>
                           </details>
                         )}
                       </>
                     )}
+                    </>)}
                   </TabsContent>
                 );
               })}
             </Tabs>
           )}
+          </SkeletonMask>
         </div>
 
         {/* === LOANS SECTION === */}
         <div className="space-y-4" hidden={section !== "loans"}>
+          {(loansSeen || section === "loans") && (<>
+          <SkeletonMask active={loadingLoans} className="space-y-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <SummaryCard
               label="Qolgan kredit qarzi"
@@ -467,7 +592,7 @@ export default function DebtPage() {
               bgClass="bg-primary/10"
             />
             <SummaryCard
-              label="Yaqin to'lovlar (≤1 kun)"
+              label="Yaqin to'lovlar (1 kun ichida)"
               text={dueSoonCount === 0 ? "Yo'q" : `${dueSoonCount} ta`}
               icon={AlarmClock}
               colorClass={dueSoonCount > 0 ? "text-warning-foreground" : "text-muted-foreground"}
@@ -475,9 +600,7 @@ export default function DebtPage() {
             />
           </div>
 
-          {loadingLoans ? (
-            <ListLoading items={4} />
-          ) : loans.length === 0 ? (
+          {shownLoans.length === 0 ? (
             <EmptyState
               icon={Landmark}
               title="Kreditlar yo'q"
@@ -514,6 +637,8 @@ export default function DebtPage() {
               )}
             </div>
           )}
+          </SkeletonMask>
+          </>)}
         </div>
       </div>
 
@@ -563,7 +688,8 @@ function NetCard({ borrowedTotals, lentTotals }: { borrowedTotals: Map<string, n
   const text = netMap.size === 0
     ? "0"
     : Array.from(netMap.entries()).map(([cur, val]) => {
-        const sign = val > 0 ? "+" : "";
+        // A negative balance (I owe more than I am owed) must show its minus sign.
+        const sign = val > 0 ? "+" : val < 0 ? "-" : "";
         const isUsd = cur === "$";
         return isUsd
           ? `${sign}$${Math.abs(val).toFixed(2)}`

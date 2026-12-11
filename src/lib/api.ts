@@ -146,3 +146,43 @@ export async function apiPaginatedRequest<T>(path: string, limit = 200): Promise
 
   return items;
 }
+
+export type QueryParams = Record<string, string | number | boolean | undefined>;
+
+export interface ListPage<T> {
+  items: T[];
+  /** Rows matching the query on the server, across all pages. */
+  total: number;
+}
+
+function toQueryString(params: QueryParams) {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined) search.set(key, String(value));
+  });
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+/** One slice of a list endpoint: `offset` rows skipped, at most `limit` returned. */
+export async function apiPage<T>(path: string, params: QueryParams): Promise<ListPage<T>> {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const response = await fetch(`${API_BASE_URL}${path}${toQueryString(params)}`, {
+    method: "GET",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  const body = (await response.json().catch(() => null)) as
+    | ApiErrorBody
+    | { data: T[]; meta: { total: number } }
+    | null;
+
+  if (!response.ok) {
+    throwApiError(response.status, (body as ApiErrorBody | null)?.error);
+  }
+
+  const page = body as { data: T[]; meta: { total: number } };
+  return { items: page.data, total: page.meta.total };
+}

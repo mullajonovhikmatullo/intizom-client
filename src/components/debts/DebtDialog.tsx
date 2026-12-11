@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { Debt, DebtDirection } from "@/lib/types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -11,6 +11,10 @@ import dayjs from "dayjs";
 import { todayKey } from "@/lib/date";
 import { useTheme } from "@/components/ThemeProvider";
 import { cn } from "@/lib/utils";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { amountSchema, todayOrLaterSchema } from "@/lib/validation";
 
 interface Props {
   open: boolean;
@@ -35,6 +39,19 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // Editing: the amount may not drop below what is already paid back, and a due
+  // date that has since passed may stay as it is.
+  const schema = useMemo(() => {
+    const paid = (debt?.payments ?? []).reduce((sum, p) => sum + p.amount, 0);
+    return yup.object({
+      person: yup.string().trim().required("Ismini kiriting").max(180, "Ism juda uzun"),
+      amount: amountSchema.min(paid, `To'langan ${paid.toLocaleString()} dan kam bo'lmasin`),
+      dueDate: todayOrLaterSchema("O'tgan sanani tanlab bo'lmaydi", debt?.dueDate),
+      note: yup.string().max(1000, "Izoh juda uzun"),
+    });
+  }, [debt]);
+  const { errors, validate, reset } = useFormValidation(schema, { person, amount, dueDate, note });
+
   useEffect(() => {
     if (open) {
       setDirection(debt?.direction ?? initialDirection);
@@ -44,13 +61,14 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
       setDueDate(debt?.dueDate);
       setNote(debt?.note ?? "");
       setSaving(false);
+      reset();
     }
-  }, [open, debt, settings.currency, initialDirection]);
+  }, [open, debt, settings.currency, initialDirection, reset]);
 
   const isUsd = currency === "$";
 
   const submit = async () => {
-    if (!person.trim() || !amount || amount <= 0) return;
+    if (!validate() || amount === null) return;
     setSaving(true);
     try {
       await onSave({
@@ -76,7 +94,7 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
         <DialogHeader>
           <DialogTitle>{debt ? "Qarzni tahrirlash" : "Yangi qarz"}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 pt-2">
+        <form noValidate className="space-y-3 pt-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <Tabs value={direction} onValueChange={(v) => setDirection(v as DebtDirection)}>
             <TabsList className="grid w-full grid-cols-2 rounded-xl">
               <TabsTrigger value="borrowed" className="rounded-lg"><ArrowUpRight className="mr-1.5 h-4 w-4 shrink-0" />Men oldim</TabsTrigger>
@@ -85,7 +103,7 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
           </Tabs>
 
           <div className="space-y-2">
-            <Label htmlFor="d-person">
+            <Label htmlFor="d-person" required>
               {direction === "borrowed" ? "Kimdan oldim?" : "Kimga berdim?"}
             </Label>
             <Input
@@ -93,13 +111,16 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
               placeholder="mas. Jasur aka"
               value={person}
               onChange={(e) => setPerson(e.target.value)}
+              aria-invalid={!!errors.person}
+              aria-describedby="d-person-error"
             />
+            <FieldError id="d-person-error" message={errors.person} className="!mt-1" />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label>Miqdor</Label>
+                <Label required>Miqdor</Label>
                 <div className="flex overflow-hidden rounded-lg border border-border">
                   {CURRENCIES.map((c) => (
                     <button
@@ -136,7 +157,9 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
                 addonAfter={!isUsd ? "so'm" : undefined}
                 size="large"
                 style={{ width: "100%" }}
+                status={errors.amount ? "error" : undefined}
               />
+              <FieldError message={errors.amount} className="!mt-1" />
             </div>
             <div className="space-y-2">
               <Label>Muddati</Label>
@@ -144,29 +167,33 @@ export function DebtDialog({ open, onOpenChange, debt, initialDirection = "borro
                 value={dueDate ? dayjs(dueDate, "YYYY-MM-DD") : null}
                 format="DD.MM.YYYY"
                 size="large"
-                placeholder="Ixtiyoriy"
+                placeholder="Sanani tanlang"
                 onChange={(val) => setDueDate(val ? val.format("YYYY-MM-DD") : undefined)}
                 disabledDate={(d) => d.isBefore(dayjs(todayKey()), "day")}
                 style={{ width: "100%" }}
-                getPopupContainer={(trigger) => trigger.parentElement!}
                 allowClear
+                status={errors.dueDate ? "error" : undefined}
               />
+              <FieldError message={errors.dueDate} className="!mt-1" />
             </div>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="d-note">Izoh (ixtiyoriy)</Label>
+            <Label htmlFor="d-note">Izoh</Label>
             <Input
               id="d-note"
               placeholder="mas. Do'kon uchun"
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              aria-invalid={!!errors.note}
             />
+            <FieldError message={errors.note} className="!mt-1" />
           </div>
-        </div>
+          <button type="submit" hidden />
+        </form>
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={saving}>Bekor qilish</Button>
-          <Button onClick={submit} disabled={!person.trim() || !amount || amount <= 0 || saving}>
+          <Button onClick={submit} disabled={saving}>
             {saving ? "Saqlanmoqda..." : debt ? "Saqlash" : "Qo'shish"}
           </Button>
         </DialogFooter>

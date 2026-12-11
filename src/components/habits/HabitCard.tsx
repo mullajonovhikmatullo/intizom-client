@@ -48,7 +48,7 @@ export function HabitCard({ habit, logs, selectedDate, onToggle, onEdit, onDelet
             "relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-2 transition-bounce tap-scale",
             isFuture && "opacity-50 cursor-not-allowed",
             checked
-              ? "border-success/70 bg-background text-success shadow-inset"
+              ? "border-primary/70 bg-background text-primary shadow-inset"
               : "border-border bg-background shadow-inset hover:border-primary"
           )}
         >
@@ -58,14 +58,14 @@ export function HabitCard({ habit, logs, selectedDate, onToggle, onEdit, onDelet
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h3 className={cn("truncate text-sm font-semibold leading-tight flex items-center gap-1.5", checked && "text-success")}>
+              <h3 className={cn("truncate text-sm font-semibold leading-tight flex items-center gap-1.5")}>
                 {habit.pinned && <Pin className="h-3 w-3 shrink-0 fill-primary text-primary" />}
                 <span className="truncate">{habit.title}</span>
               </h3>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
                 {habit.time && <span className="inline-flex items-center gap-1"><Clock className="h-2.5 w-2.5" />{habit.time}</span>}
                 <span className="inline-flex items-center gap-1"><Target className="h-2.5 w-2.5" />{completed}/{habit.targetDays}</span>
-                {pct >= 100 && <span className="inline-flex items-center gap-1 font-semibold text-success"><Trophy className="h-2.5 w-2.5" />Maqsad!</span>}
+                {pct >= 100 && <span className="inline-flex items-center gap-1 font-semibold text-primary"><Trophy className="h-2.5 w-2.5" />Maqsadga erishildi</span>}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition-base group-hover:opacity-100">

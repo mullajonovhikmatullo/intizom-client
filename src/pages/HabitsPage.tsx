@@ -27,11 +27,21 @@ import { HabitCard } from "@/components/habits/HabitCard";
 import { SortableHabitList } from "@/components/habits/SortableHabitList";
 import { HabitDialog } from "@/components/habits/HabitDialog";
 import { EmptyState } from "@/components/EmptyState";
-import { ChartLoading, ListLoading } from "@/components/DataLoading";
-import { toast } from "sonner";
+import { SkeletonMask } from "@/components/SkeletonMask";
+import { recallLayout, rememberLayout } from "@/lib/layout-cache";
+import { toast } from "@/lib/toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, isSessionExpiredError } from "@/lib/api";
 import { subscribeCreateItem } from "@/lib/ui-events";
+
+/** Rows kept for the next visit's loading state: enough to fill a phone screen. */
+const LAYOUT_CACHE_ROWS = 12;
+const NO_LOGS: HabitLogs = {};
+const PLACEHOLDER_HABITS: Habit[] = [
+  { id: "placeholder-1", title: "Ertalab yugurish", time: "07:00", createdAt: "2026-01-01T00:00:00.000Z", targetDays: 30 },
+  { id: "placeholder-2", title: "Kitob o'qish", createdAt: "2026-01-01T00:00:00.000Z", targetDays: 30 },
+  { id: "placeholder-3", title: "Suv ichish", time: "09:00", createdAt: "2026-01-01T00:00:00.000Z", targetDays: 30 },
+];
 
 function showHabitError(error: unknown, fallback: string) {
   if (isSessionExpiredError(error)) return;
@@ -101,6 +111,16 @@ export default function HabitsPage() {
 
   const sortPinned = (a: Habit, b: Habit) => Number(!!b.pinned) - Number(!!a.pinned);
   const sortedHabits = [...habits].sort(sortPinned);
+
+  // While loading, the page draws the habits it showed last time under a skeleton
+  // mask, so the layout is already the loaded one. First visit: a few placeholders.
+  const [cachedHabits] = useState(() => recallLayout<Habit[]>("habits") ?? PLACEHOLDER_HABITS);
+  useEffect(() => {
+    if (!loading) rememberLayout("habits", sortedHabits.slice(0, LAYOUT_CACHE_ROWS));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, habits]);
+  const shownHabits = loading ? cachedHabits : sortedHabits;
+  const shownLogs = loading ? NO_LOGS : logs;
 
   const reorder = async (next: Habit[]) => {
     const previousHabits = habits;
@@ -230,23 +250,26 @@ export default function HabitsPage() {
             <DateStrip selected={selected} onSelect={setSelected} />
           </TabsContent>
           <TabsContent value="calendar" className="mt-3">
-            {loading ? <ChartLoading className="h-[360px]" /> : <HabitCalendar habits={habits} logs={logs} selected={selected} onSelect={setSelected} />}
+            <SkeletonMask active={loading}>
+              <HabitCalendar habits={shownHabits} logs={shownLogs} selected={selected} onSelect={setSelected} />
+            </SkeletonMask>
           </TabsContent>
           <TabsContent value="matrix" className="mt-3">
-            {loading ? <ChartLoading /> : <HabitMatrix habits={habits} logs={logs} onToggle={toggleAt} />}
+            <SkeletonMask active={loading}>
+              <HabitMatrix habits={shownHabits} logs={shownLogs} onToggle={toggleAt} />
+            </SkeletonMask>
           </TabsContent>
         </Tabs>
 
-        <StatsRow streak={streak} todayPct={todayPct} weekPct={weekPct} />
+        <SkeletonMask active={loading}>
+          <StatsRow streak={streak} todayPct={todayPct} weekPct={weekPct} />
+        </SkeletonMask>
 
-        {loading ? (
-          <Section title="Odatlar" icon={<CalendarCheck className="h-5 w-5 text-primary" />} onAdd={openNew}>
-            <ListLoading items={3} />
-          </Section>
-        ) : habits.length === 0 ? (
+        <SkeletonMask active={loading}>
+        {shownHabits.length === 0 ? (
           <EmptyState
             icon={Sprout}
-            title="Kunningizni kuzatishni boshlang"
+            title="Odatlaringizni kuzatishni boshlang"
             description="Shakllantirmoqchi yoki tark etmoqchi bo'lgan odatlaringizni qo'shing, mas. «Energetik ichmaslik». Har kuni kichik qadamlar."
             action={
               <Button onClick={openNew} className="rounded-xl">
@@ -257,15 +280,16 @@ export default function HabitsPage() {
         ) : (
           <Section title="Odatlar" icon={<CalendarCheck className="h-5 w-5 text-primary" />} onAdd={openNew}>
             <SortableHabitList
-              habits={sortedHabits}
+              habits={shownHabits}
               onReorder={reorder}
               renderItem={(h, handle, isDragging) => (
-                <HabitCard habit={h} logs={logs} selectedDate={selected} dragHandle={handle} isDragging={isDragging}
+                <HabitCard habit={h} logs={shownLogs} selectedDate={selected} dragHandle={handle} isDragging={isDragging}
                   onToggle={() => toggle(h.id)} onEdit={() => openEdit(h)} onDelete={() => deleteHabit(h.id)} onTogglePin={() => togglePin(h.id)} />
               )}
             />
           </Section>
         )}
+        </SkeletonMask>
       </div>
 
       <HabitDialog

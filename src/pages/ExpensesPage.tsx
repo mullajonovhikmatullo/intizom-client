@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "@/components/AppHeader";
 import { Button } from "@/components/ui/button";
 import { Plus, Wallet } from "lucide-react";
@@ -9,9 +9,10 @@ import { ExpenseCalendar } from "@/components/expenses/ExpenseCalendar";
 import { BudgetCard } from "@/components/expenses/BudgetCard";
 import { BudgetDialog } from "@/components/expenses/BudgetDialog";
 import { EmptyState } from "@/components/EmptyState";
-import { BudgetLoading, ChartLoading, ListLoading } from "@/components/DataLoading";
-import { format, parseISO, isToday, isThisWeek, isThisMonth } from "date-fns";
-import { toast } from "sonner";
+import { SkeletonMask } from "@/components/SkeletonMask";
+import { recallLayout, rememberLayout } from "@/lib/layout-cache";
+import { format, parseISO, isToday, isThisWeek, isThisMonth, startOfMonth, endOfMonth, startOfWeek, min as minDate } from "date-fns";
+import { toast } from "@/lib/toast";
 import { ApiError, isSessionExpiredError } from "@/lib/api";
 import { subscribeCreateItem } from "@/lib/ui-events";
 import {
@@ -19,10 +20,30 @@ import {
   deleteExpense as deleteExpenseApi,
   deleteExpenseBudget,
   fetchExpenseBudget,
-  fetchExpenses,
+  fetchExpenseCount,
+  fetchExpensesInRange,
   saveExpenseBudget,
   updateExpense,
 } from "@/lib/expenses";
+
+interface ExpenseLayout {
+  expenses: Expense[];
+  budget: ExpenseBudget | null;
+  count: number;
+}
+
+/** First-visit stand-in: three of today's expenses, no budget. */
+function placeholderLayout(): ExpenseLayout {
+  const date = format(new Date(), "yyyy-MM-dd");
+  const row = (id: string, title: string, amount: number): Expense => ({
+    id, title, amount, currency: " so'm", category: "food", date, createdAt: `${date}T00:00:00.000Z`,
+  });
+  return {
+    expenses: [row("placeholder-1", "Tushlik", 45000), row("placeholder-2", "Taksi", 20000), row("placeholder-3", "Internet", 99000)],
+    budget: null,
+    count: 3,
+  };
+}
 
 function showExpenseError(error: unknown, fallback: string) {
   if (isSessionExpiredError(error)) return;
@@ -66,6 +87,38 @@ export default function ExpensesPage() {
   const [filterDate, setFilterDate] = useState<Date>(new Date());
   const [budget, setBudget] = useState<ExpenseBudget | null>(null);
   const [budgetOpen, setBudgetOpen] = useState(false);
+  /** All of the user's expenses, not only the loaded ones: decides the empty state. */
+  const [expenseCount, setExpenseCount] = useState(0);
+  // Months ("yyyy-MM") whose expenses are fully held, so each is fetched once. The
+  // current month comes with the first load, so the calendar must not fetch it again.
+  const loadedMonths = useRef(new Set<string>([format(new Date(), "yyyy-MM")]));
+
+  /** Adds fetched expenses, replacing any already held. */
+  const merge = useCallback((incoming: Expense[]) => {
+    setExpenses((held) => {
+      const byId = new Map(held.map((e) => [e.id, e]));
+      incoming.forEach((e) => byId.set(e.id, e));
+      return Array.from(byId.values());
+    });
+  }, []);
+
+  /** Loads the month the calendar switched to, unless it is already held or in the future. */
+  const loadMonth = useCallback(
+    async (month: Date) => {
+      const key = format(month, "yyyy-MM");
+      const today = new Date();
+      if (loadedMonths.current.has(key) || month > today) return;
+      loadedMonths.current.add(key);
+      try {
+        const to = minDate([endOfMonth(month), today]);
+        merge(await fetchExpensesInRange(format(month, "yyyy-MM-dd"), format(to, "yyyy-MM-dd")));
+      } catch (error) {
+        loadedMonths.current.delete(key);
+        showExpenseError(error, "Xarajatlarni yuklab bo'lmadi");
+      }
+    },
+    [merge]
+  );
 
   useEffect(
     () =>
@@ -81,13 +134,21 @@ export default function ExpensesPage() {
 
     const loadExpenses = async () => {
       try {
-        const [remoteExpenses, remoteBudget] = await Promise.all([
-          fetchExpenses(),
+        // Only what this page shows at first: the current week and month (for the
+        // totals and the budget) and the calendar's month. Other months load when
+        // the calendar is switched to them.
+        const today = new Date();
+        const monthStart = startOfMonth(today);
+        const periodStart = minDate([monthStart, startOfWeek(today, { weekStartsOn: 1 })]);
+        const [remoteExpenses, remoteCount, remoteBudget] = await Promise.all([
+          fetchExpensesInRange(format(periodStart, "yyyy-MM-dd"), format(today, "yyyy-MM-dd")),
+          fetchExpenseCount(),
           // A missing budget shouldn't block the expense list.
           fetchExpenseBudget().catch(() => null),
         ]);
         if (!alive) return;
         setExpenses(remoteExpenses);
+        setExpenseCount(remoteCount);
         setBudget(remoteBudget);
       } catch (error) {
         if (alive) showExpenseError(error, "Xarajatlarni yuklab bo'lmadi");
@@ -103,9 +164,22 @@ export default function ExpensesPage() {
     };
   }, []);
 
+  // While loading, the page draws what it showed last time under a skeleton mask,
+  // so the loading state already has the loaded layout. First visit: placeholders.
+  const [cached] = useState(() => recallLayout<ExpenseLayout>("expenses") ?? placeholderLayout());
+  useEffect(() => {
+    if (loading) return;
+    // Only the current week and month: what the summary, budget and calendar show first.
+    const since = format(minDate([startOfMonth(new Date()), startOfWeek(new Date(), { weekStartsOn: 1 })]), "yyyy-MM-dd");
+    rememberLayout<ExpenseLayout>("expenses", { expenses: expenses.filter((e) => e.date >= since), budget, count: expenseCount });
+  }, [loading, expenses, budget, expenseCount]);
+  const shownExpenses = loading ? cached.expenses : expenses;
+  const shownBudget = loading ? cached.budget : budget;
+  const shownCount = loading ? cached.count : expenseCount;
+
   const sorted = useMemo(
-    () => [...expenses].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt.localeCompare(a.createdAt))),
-    [expenses]
+    () => [...shownExpenses].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt.localeCompare(a.createdAt))),
+    [shownExpenses]
   );
 
   const grouped = useMemo(() => {
@@ -120,9 +194,9 @@ export default function ExpensesPage() {
     return Array.from(map.entries());
   }, [sorted, filterDate]);
 
-  const todayByCur = useMemo(() => sumByCurrency(expenses.filter((e) => isToday(parseISO(e.date)))), [expenses]);
-  const weekByCur = useMemo(() => sumByCurrency(expenses.filter((e) => isThisWeek(parseISO(e.date), { weekStartsOn: 1 }))), [expenses]);
-  const monthByCur = useMemo(() => sumByCurrency(expenses.filter((e) => isThisMonth(parseISO(e.date)))), [expenses]);
+  const todayByCur = useMemo(() => sumByCurrency(shownExpenses.filter((e) => isToday(parseISO(e.date)))), [shownExpenses]);
+  const weekByCur = useMemo(() => sumByCurrency(shownExpenses.filter((e) => isThisWeek(parseISO(e.date), { weekStartsOn: 1 }))), [shownExpenses]);
+  const monthByCur = useMemo(() => sumByCurrency(shownExpenses.filter((e) => isThisMonth(parseISO(e.date)))), [shownExpenses]);
 
   const save = async (data: Omit<Expense, "id" | "createdAt"> & { id?: string }) => {
     if (data.id) {
@@ -140,6 +214,7 @@ export default function ExpensesPage() {
     try {
       const created = await createExpense(data);
       setExpenses((arr) => [created, ...arr]);
+      setExpenseCount((n) => n + 1);
       toast.success("Xarajat qo'shildi");
     } catch (error) {
       showExpenseError(error, "Xarajatni qo'shib bo'lmadi");
@@ -150,9 +225,9 @@ export default function ExpensesPage() {
   const saveBudget = async (data: ExpenseBudget) => {
     try {
       setBudget(await saveExpenseBudget(data));
-      toast.success("Haftalik maqsad saqlandi");
+      toast.success("Haftalik limit saqlandi");
     } catch (error) {
-      showExpenseError(error, "Maqsadni saqlab bo'lmadi");
+      showExpenseError(error, "Limitni saqlab bo'lmadi");
       throw error;
     }
   };
@@ -161,9 +236,9 @@ export default function ExpensesPage() {
     try {
       await deleteExpenseBudget();
       setBudget(null);
-      toast.success("Haftalik maqsad o'chirildi");
+      toast.success("Haftalik limit o'chirildi");
     } catch (error) {
-      showExpenseError(error, "Maqsadni o'chirib bo'lmadi");
+      showExpenseError(error, "Limitni o'chirib bo'lmadi");
       throw error;
     }
   };
@@ -173,6 +248,7 @@ export default function ExpensesPage() {
     setExpenses((arr) => arr.filter((e) => e.id !== id));
     try {
       await deleteExpenseApi(id);
+      setExpenseCount((n) => Math.max(0, n - 1));
       toast.success("Xarajat o'chirildi");
     } catch (error) {
       setExpenses(previousExpenses);
@@ -192,6 +268,7 @@ export default function ExpensesPage() {
       <AppHeader title="Xarajatlar" />
 
       <div className="space-y-5 px-4 pt-4">
+        <SkeletonMask active={loading} className="space-y-5">
         {/* Compact summary */}
         <div className="rounded-2xl gradient-primary px-4 py-3 text-primary-foreground shadow-glow">
           <div className="flex items-center justify-between gap-3">
@@ -214,23 +291,13 @@ export default function ExpensesPage() {
           </div>
         </div>
 
-        {loading ? <BudgetLoading /> : <BudgetCard budget={budget} expenses={expenses} onEdit={() => setBudgetOpen(true)} />}
+        <BudgetCard budget={shownBudget} expenses={shownExpenses} onEdit={() => setBudgetOpen(true)} />
 
-        {loading ? (
-          <>
-            <section className="space-y-2">
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-sm font-semibold text-muted-foreground">Taqvim</h2>
-              </div>
-              <ChartLoading className="h-[360px]" />
-            </section>
-            <ListLoading items={3} />
-          </>
-        ) : expenses.length === 0 ? (
+        {shownCount === 0 ? (
           <EmptyState
             icon={Wallet}
             title="Xarajatlar yo'q"
-            description="Xarajatlarni ko'rish uchun birinchi xaridingizni kiriting."
+            description="Birinchi xarajatingizni kiriting, shunda u shu yerda ko'rinadi."
             action={
               <Button onClick={() => { setEditing(null); setOpen(true); }} className="rounded-xl">
                 <Plus className="mr-1 h-4 w-4" /> Xarajat qo'shish
@@ -250,9 +317,10 @@ export default function ExpensesPage() {
                 )}
               </div>
               <ExpenseCalendar
-                expenses={expenses}
+                expenses={shownExpenses}
                 selected={filterDate}
                 onSelect={(d) => setFilterDate(d ?? new Date())}
+                onMonthChange={loadMonth}
               />
             </section>
           <div className="space-y-5">
@@ -284,6 +352,7 @@ export default function ExpensesPage() {
             </div>
           </>
         )}
+        </SkeletonMask>
       </div>
 
       <ExpenseDialog open={open} onOpenChange={setOpen} expense={editing} defaultDate={format(filterDate, "yyyy-MM-dd")} onSave={save} />

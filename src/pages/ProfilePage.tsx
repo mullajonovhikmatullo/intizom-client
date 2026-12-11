@@ -16,7 +16,16 @@ import { Label } from "@/components/ui/label";
 import { ApiError, isSessionExpiredError } from "@/lib/api";
 import { getCurrentUser, removeAvatar, updateProfile, uploadAvatar } from "@/lib/auth";
 import { prepareAvatarImage } from "@/lib/image";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { emailSchema } from "@/lib/validation";
+
+const profileSchema = yup.object({
+  name: yup.string().trim().required("Ismingizni kiriting").max(120, "Ism juda uzun"),
+  email: emailSchema,
+});
 
 export default function ProfilePage() {
   const user = getCurrentUser();
@@ -28,6 +37,10 @@ export default function ProfilePage() {
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // The server's answer for an email that is taken, shown under the field.
+  const [emailTaken, setEmailTaken] = useState<string>();
+  const validation = useFormValidation(profileSchema, { name, email });
+  const { errors } = validation;
 
   if (!user || !displayUser) return <Navigate to="/login" replace />;
 
@@ -90,10 +103,7 @@ export default function ProfilePage() {
   const handleSave = async () => {
     const trimmedName = name.trim();
     const trimmedEmail = email.trim();
-    if (!trimmedName || !trimmedEmail) {
-      toast.error("Barcha maydonlarni to'ldiring");
-      return;
-    }
+    if (!validation.validate()) return;
     setSaving(true);
     try {
       const updated = await updateProfile({ name: trimmedName, email: trimmedEmail });
@@ -106,7 +116,7 @@ export default function ProfilePage() {
       if (isSessionExpiredError(error)) return;
 
       if (error instanceof ApiError && error.code === "EMAIL_ALREADY_EXISTS") {
-        toast.error("Bu email bilan hisob allaqachon mavjud");
+        setEmailTaken("Bu email bilan hisob allaqachon mavjud");
         return;
       }
 
@@ -124,6 +134,8 @@ export default function ProfilePage() {
   const handleCancel = () => {
     setName(displayUser.name);
     setEmail(displayUser.email);
+    setEmailTaken(undefined);
+    validation.reset();
     setIsEditing(false);
   };
 
@@ -167,9 +179,13 @@ export default function ProfilePage() {
             </div>
             <div className="min-w-0 flex-1">
               {isEditing ? (
-                <div className="space-y-3">
+                <form
+                  noValidate
+                  className="space-y-1"
+                  onSubmit={(e) => { e.preventDefault(); void handleSave(); }}
+                >
                   <div className="space-y-1.5">
-                    <Label htmlFor="profile-name" className="text-xs">
+                    <Label htmlFor="profile-name" className="text-xs" required>
                       Ism
                     </Label>
                     <div className="relative">
@@ -180,11 +196,14 @@ export default function ProfilePage() {
                         onChange={(e) => setName(e.target.value)}
                         className="pl-9"
                         placeholder="Ismingiz"
+                        aria-invalid={!!errors.name}
+                        aria-describedby="profile-name-error"
                       />
                     </div>
+                    <FieldError id="profile-name-error" message={errors.name} className="!mt-1" />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="profile-email" className="text-xs">
+                    <Label htmlFor="profile-email" className="text-xs" required>
                       Email
                     </Label>
                     <div className="relative">
@@ -193,21 +212,24 @@ export default function ProfilePage() {
                         id="profile-email"
                         type="email"
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => { setEmail(e.target.value); setEmailTaken(undefined); }}
                         className="pl-9"
                         placeholder="Email manzilingiz"
+                        aria-invalid={!!(errors.email ?? emailTaken)}
+                        aria-describedby="profile-email-error"
                       />
                     </div>
+                    <FieldError id="profile-email-error" message={errors.email ?? emailTaken} className="!mt-1" />
                   </div>
-                  <div className="flex gap-2 pt-1">
-                    <Button size="sm" onClick={handleSave} disabled={saving}>
+                  <div className="flex gap-2 !mt-2">
+                    <Button type="submit" size="sm" disabled={saving}>
                       {saving ? "Saqlanmoqda..." : "Saqlash"}
                     </Button>
-                    <Button size="sm" variant="outline" onClick={handleCancel} disabled={saving}>
+                    <Button type="button" size="sm" variant="outline" onClick={handleCancel} disabled={saving}>
                       Bekor qilish
                     </Button>
                   </div>
-                </div>
+                </form>
               ) : (
                 <>
                   <div className="flex items-center gap-2">

@@ -7,8 +7,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "@/lib/api";
 import { isAuthenticated, register } from "@/lib/auth";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { BrandLogo } from "@/components/BrandLogo";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { emailSchema } from "@/lib/validation";
+
+const registerSchema = yup.object({
+  name: yup.string().trim().required("Ismingizni kiriting").max(120, "Ism juda uzun"),
+  email: emailSchema,
+  password: yup.string().required("Parolni kiriting")
+    .min(8, "Kamida 8 ta belgi bo'lishi kerak").max(128, "Ko'pi bilan 128 ta belgi"),
+});
 
 export default function RegisterPage() {
   const navigate = useNavigate();
@@ -17,6 +28,9 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  // The server's answer for an email that is taken, shown under the field.
+  const [emailTaken, setEmailTaken] = useState<string>();
+  const { errors, validate } = useFormValidation(registerSchema, { name, email, password });
 
   if (isAuthenticated()) {
     return <Navigate to="/" replace />;
@@ -28,10 +42,7 @@ export default function RegisterPage() {
     const trimmedName = name.trim();
     const trimmedEmail = email.trim();
 
-    if (password.length < 8) {
-      toast.error("Parol kamida 8 ta belgidan iborat bo'lishi kerak");
-      return;
-    }
+    if (!validate()) return;
 
     setLoading(true);
     try {
@@ -40,7 +51,7 @@ export default function RegisterPage() {
       navigate("/", { replace: true });
     } catch (error) {
       if (error instanceof ApiError && error.code === "EMAIL_ALREADY_EXISTS") {
-        toast.error("Bu email bilan hisob allaqachon mavjud");
+        setEmailTaken("Bu email bilan hisob allaqachon mavjud");
         return;
       }
 
@@ -56,7 +67,7 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-full flex flex-col items-center justify-center px-4 py-12 bg-background">
+    <div className="min-h-full flex flex-col items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-8 text-center">
           <h1 className="flex justify-center">
@@ -68,33 +79,37 @@ export default function RegisterPage() {
         </div>
 
         <Card className="p-6">
-          <form onSubmit={onSubmit} className="space-y-4">
+          <form noValidate onSubmit={onSubmit} className="space-y-1">
             <div className="space-y-2">
-              <Label htmlFor="name">Ism</Label>
+              <Label htmlFor="name" required>Ism</Label>
               <Input
                 id="name"
                 type="text"
                 placeholder="Ismingiz"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                required
                 autoComplete="name"
+                aria-invalid={!!errors.name}
+                aria-describedby="name-error"
               />
+              <FieldError id="name-error" message={errors.name} className="!mt-1" />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="email" required>Email</Label>
               <Input
                 id="email"
                 type="email"
                 placeholder="you@example.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
+                onChange={(e) => { setEmail(e.target.value); setEmailTaken(undefined); }}
                 autoComplete="email"
+                aria-invalid={!!(errors.email ?? emailTaken)}
+                aria-describedby="email-error"
               />
+              <FieldError id="email-error" message={errors.email ?? emailTaken} className="!mt-1" />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="password">Parol</Label>
+              <Label htmlFor="password" required>Parol</Label>
               <div className="relative">
                 <Input
                   id="password"
@@ -102,10 +117,10 @@ export default function RegisterPage() {
                   placeholder="Kamida 8 ta belgi"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  required
-                  minLength={8}
                   autoComplete="new-password"
                   className="pr-10"
+                  aria-invalid={!!errors.password}
+                  aria-describedby="password-error"
                 />
                 <button
                   type="button"
@@ -117,8 +132,9 @@ export default function RegisterPage() {
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              <FieldError id="password-error" message={errors.password} className="!mt-1" />
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="!mt-3 w-full" disabled={loading}>
               {loading ? "Yaratilmoqda..." : "Ro'yxatdan o'tish"}
             </Button>
           </form>

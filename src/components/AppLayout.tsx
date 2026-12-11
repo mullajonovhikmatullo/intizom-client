@@ -7,8 +7,8 @@ export default function AppLayout() {
     return <Navigate to="/login" replace />;
   }
   return (
-    <div className="min-h-full bg-background">
-      <main className="mx-auto max-w-2xl pb-44 pt-0">
+    <div className="min-h-full">
+      <main className="mx-auto mx-auto-snapped max-w-2xl pb-44 pt-0">
         <Outlet />
       </main>
       <BottomNav />

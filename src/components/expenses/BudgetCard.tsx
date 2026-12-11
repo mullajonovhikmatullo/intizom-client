@@ -64,9 +64,9 @@ export function BudgetCard({ budget, expenses, onEdit }: Props) {
           <Goal className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold">Haftalik maqsad qo'ying</div>
+          <div className="text-sm font-semibold">Haftalik limit belgilang</div>
           <div className="text-xs text-muted-foreground">
-            Haftasiga qancha sarflashni rejalashtiring: kunlik va oylik limit avtomatik hisoblanadi.
+            Haftasiga ko'pi bilan qancha sarflashni belgilang: kunlik va oylik limit avtomatik hisoblanadi.
           </div>
         </div>
       </button>
@@ -80,10 +80,10 @@ export function BudgetCard({ budget, expenses, onEdit }: Props) {
 
   const message =
     p.status === "over"
-      ? `Haftalik maqsaddan ${formatMoney(-remainingWeek, currency)} oshib ketdingiz`
+      ? `Haftalik limitdan ${formatMoney(-remainingWeek, currency)} oshib ketdingiz`
       : p.status === "ahead"
-        ? `Rejadan ${formatMoney(p.weekSpent - p.weekPlanToDate, currency)} ortiq sarfladingiz`
-        : "Reja bo'yicha ketyapsiz";
+        ? `Shu kungacha mo'ljaldan ${formatMoney(p.weekSpent - p.weekPlanToDate, currency)} ortiq sarfladingiz`
+        : "Limit doirasidasiz";
 
   const hint =
     p.status === "over"
@@ -99,7 +99,7 @@ export function BudgetCard({ budget, expenses, onEdit }: Props) {
     <section className="space-y-3 rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
       <div className="flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <Goal className="h-5 w-5 text-primary" /> Xarajat maqsadlari
+          <Goal className="h-5 w-5 text-primary" /> Xarajat limiti
         </h2>
         <Button size="sm" variant="ghost" className="h-7 rounded-lg px-2 text-xs" onClick={onEdit}>
           <Pencil className="mr-1 h-3.5 w-3.5" /> O'zgartirish

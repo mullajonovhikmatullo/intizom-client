@@ -14,9 +14,10 @@ import { isToday, isThisWeek, isThisMonth, parseISO, format } from "date-fns";
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { CalendarDays, CalendarRange, Flame, LucideIcon, Sunrise, Wallet } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
-import { ChartLoading, ListLoading, StatGridLoading } from "@/components/DataLoading";
+import { SkeletonMask } from "@/components/SkeletonMask";
+import { recallLayout, rememberLayout } from "@/lib/layout-cache";
 import { fetchExpenses } from "@/lib/expenses";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { isSessionExpiredError } from "@/lib/api";
 
 function sumByCurrency(items: Expense[]): Map<string, number> {
@@ -35,11 +36,54 @@ function formatByCurrency(map: Map<string, number>, fallback = "0 so'm"): string
     .join(" · ");
 }
 
+interface StatsLayout {
+  habits: Habit[];
+  logs: HabitLogs;
+  expenses: Expense[];
+}
+
+const PLACEHOLDER_STATS: StatsLayout = { habits: [], logs: {}, expenses: [] };
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * What the loading state needs to draw the same rows and charts: the habits, the
+ * last month of logs, and one expense per category and currency (the totals only
+ * size the masked text, so they need not be exact).
+ */
+function compactStats(habits: Habit[], logs: HabitLogs, expenses: Expense[]): StatsLayout {
+  const since = dateKey(new Date(Date.now() - 35 * 86_400_000));
+  const recent = (key: string) => !DATE_KEY.test(key) || key >= since;
+  const trimmedLogs: HabitLogs = {};
+  Object.entries(logs).forEach(([outer, inner]) => {
+    if (!recent(outer)) return;
+    trimmedLogs[outer] = Object.fromEntries(Object.entries(inner).filter(([key]) => recent(key)));
+  });
+  const today = dateKey(new Date());
+  const grouped = new Map<string, Expense>();
+  expenses.forEach((e) => {
+    const key = `${e.category}|${e.currency}`;
+    const row = grouped.get(key);
+    if (row) row.amount += e.amount;
+    else grouped.set(key, { ...e, id: key, title: "", date: today });
+  });
+  return { habits, logs: trimmedLogs, expenses: Array.from(grouped.values()) };
+}
+
 export function StatsContent() {
-  const [habits, setHabits] = useState<Habit[]>([]);
-  const [logs, setLogs] = useState<HabitLogs>({});
-  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [loadedHabits, setHabits] = useState<Habit[]>([]);
+  const [loadedLogs, setLogs] = useState<HabitLogs>({});
+  const [loadedExpenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // While loading, the page draws a compact copy of what it showed last time under
+  // a skeleton mask, so the loading state already has the loaded layout.
+  const [cached] = useState(() => recallLayout<StatsLayout>("stats") ?? PLACEHOLDER_STATS);
+  useEffect(() => {
+    if (!loading) rememberLayout("stats", compactStats(loadedHabits, loadedLogs, loadedExpenses));
+  }, [loading, loadedHabits, loadedLogs, loadedExpenses]);
+  const habits = loading ? cached.habits : loadedHabits;
+  const logs = loading ? cached.logs : loadedLogs;
+  const expenses = loading ? cached.expenses : loadedExpenses;
 
   useEffect(() => {
     let alive = true;
@@ -133,24 +177,18 @@ export function StatsContent() {
   const topCategory = byCategory[0];
 
   return (
+    <SkeletonMask active={loading}>
     <div className="space-y-6">
       <section className="space-y-3">
         <h2 className="px-1 text-sm font-semibold text-muted-foreground">Odat jarayoni</h2>
 
-        {loading ? (
-          <StatGridLoading />
-        ) : (
           <div className="grid grid-cols-2 gap-3">
             <BigStat label="Ketma-ketlik" value={`${habitMetrics.streak} kun`} icon={Flame} gradient="gradient-warm" />
             <BigStat label="Bugun" value={`${habitMetrics.today}%`} icon={Sunrise} gradient="gradient-success" />
             <BigStat label="Bu hafta" value={`${habitMetrics.week}%`} icon={CalendarRange} gradient="gradient-primary" />
             <BigStat label="Bu oy" value={`${habitMetrics.month}%`} icon={CalendarDays} gradient="gradient-warm" />
           </div>
-        )}
 
-        {loading ? (
-          <ChartLoading />
-        ) : (
           <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold">So'nggi 14 kun</h3>
@@ -175,8 +213,7 @@ export function StatsContent() {
             </div>
           )}
           </div>
-        )}
-        {!loading && perHabitStreaks.length > 0 && (
+        {perHabitStreaks.length > 0 && (
           <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold">Har bir odat ketma-ketligi</h3>
@@ -207,23 +244,13 @@ export function StatsContent() {
       <section className="space-y-3">
         <h2 className="px-1 text-sm font-semibold text-muted-foreground">Xarajatlar</h2>
 
-        {loading ? (
-          <StatGridLoading />
-        ) : (
           <div className="grid grid-cols-2 gap-3">
             <SpendStat label="Bugun" value={formatByCurrency(expenseTotals.today)} />
             <SpendStat label="Bu hafta" value={formatByCurrency(expenseTotals.week)} />
             <SpendStat label="Bu oy" value={formatByCurrency(expenseTotals.month)} />
             <SpendStat label="Jami" value={formatByCurrency(expenseTotals.all)} />
           </div>
-        )}
 
-        {loading ? (
-          <div className="space-y-2">
-            <ChartLoading />
-            <ListLoading items={3} />
-          </div>
-        ) : (
           <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold">Kategoriya bo'yicha</h3>
@@ -235,7 +262,7 @@ export function StatsContent() {
           </div>
 
           {byCategory.length === 0 ? (
-            <EmptyState icon={Wallet} title="Xarajat ma'lumotlari yo'q" description="Diagrammalarni ochish uchun xarajatlarni kiriting." />
+            <EmptyState icon={Wallet} title="Xarajat ma'lumotlari yo'q" description="Diagrammalarni ko'rish uchun xarajatlaringizni kiriting." />
           ) : (
             <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-2">
               <div className="h-44">
@@ -279,9 +306,9 @@ export function StatsContent() {
             </div>
           )}
           </div>
-        )}
       </section>
     </div>
+    </SkeletonMask>
   );
 }
 

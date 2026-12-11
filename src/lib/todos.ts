@@ -1,4 +1,4 @@
-import { apiPaginatedRequest, apiRequest } from "./api";
+import { apiPage, apiPaginatedRequest, apiRequest } from "./api";
 
 export type TodoPriority = "low" | "medium" | "high";
 
@@ -17,6 +17,21 @@ type TodoPayload = Omit<Todo, "id" | "createdAt" | "isDone" | "completedAt">;
 
 export async function fetchTodos() {
   return apiPaginatedRequest<Todo>("/todos");
+}
+
+/** Open todos come nearest-due first; done ones most recently completed first. */
+export async function fetchTodoPage(isDone: boolean, offset: number, limit: number) {
+  return apiPage<Todo>("/todos", { isDone, offset, limit });
+}
+
+export interface TodoSummary {
+  active: number;
+  done: number;
+  total: number;
+}
+
+export async function fetchTodoSummary() {
+  return apiRequest<TodoSummary>("/todos/summary", { method: "GET" });
 }
 
 export async function createTodo(data: TodoPayload) {

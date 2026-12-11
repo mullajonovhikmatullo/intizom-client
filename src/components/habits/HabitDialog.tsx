@@ -4,8 +4,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { TimePicker, InputNumber } from "antd";
-import dayjs from "dayjs";
+import { InputNumber } from "antd";
+import { HabitTimeField } from "./HabitTimeField";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+
+const DEFAULT_TARGET_DAYS = 30;
+
+const habitSchema = yup.object({
+  title: yup.string().trim().required("Odat nomini kiriting").max(180, "Nom juda uzun"),
+  targetDays: yup.number().typeError("Kunlar sonini kiriting").required("Kunlar sonini kiriting")
+    .integer("Butun son kiriting").min(1, "Kamida 1 kun").max(3650, "Ko'pi bilan 3650 kun"),
+});
 
 interface Props {
   open: boolean;
@@ -17,20 +28,22 @@ interface Props {
 export function HabitDialog({ open, onOpenChange, habit, onSave }: Props) {
   const [title, setTitle] = useState("");
   const [time, setTime] = useState<string | undefined>(undefined);
-  const [targetDays, setTargetDays] = useState(90);
+  const [targetDays, setTargetDays] = useState<number | null>(DEFAULT_TARGET_DAYS);
   const [saving, setSaving] = useState(false);
+  const { errors, validate, reset } = useFormValidation(habitSchema, { title, targetDays });
 
   useEffect(() => {
     if (open) {
       setTitle(habit?.title ?? "");
       setTime(habit?.time || undefined);
-      setTargetDays(habit?.targetDays ?? 90);
+      setTargetDays(habit?.targetDays ?? DEFAULT_TARGET_DAYS);
       setSaving(false);
+      reset();
     }
-  }, [open, habit]);
+  }, [open, habit, reset]);
 
   const submit = async () => {
-    if (!title.trim()) return;
+    if (!validate() || targetDays === null) return;
     setSaving(true);
     try {
       await onSave({ id: habit?.id, title: title.trim(), time: time || undefined, targetDays });
@@ -48,45 +61,45 @@ export function HabitDialog({ open, onOpenChange, habit, onSave }: Props) {
         <DialogHeader>
           <DialogTitle>{habit ? "Odatni tahrirlash" : "Yangi odat"}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 pt-2">
+        <form
+          noValidate
+          className="space-y-1 pt-2"
+          onSubmit={(e) => { e.preventDefault(); void submit(); }}
+        >
           <div className="space-y-2">
-            <Label htmlFor="h-title">Nomi</Label>
-            <Input id="h-title" placeholder="mas. 20 daqiqa o'qish" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <Label htmlFor="h-title" required>Nomi</Label>
+            <Input id="h-title" placeholder="mas. 20 daqiqa o'qish" value={title} onChange={(e) => setTitle(e.target.value)}
+              aria-invalid={!!errors.title} aria-describedby="h-title-error" />
+            <FieldError id="h-title-error" message={errors.title} className="!mt-1" />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <Label>Vaqt (ixtiyoriy)</Label>
-              <TimePicker
-                value={time ? dayjs(time, "HH:mm") : null}
-                format="HH:mm"
-                minuteStep={5}
-                size="large"
-                needConfirm={false}
-                allowClear
-                placeholder="Belgilanmagan"
-                onChange={(val) => setTime(val ? val.format("HH:mm") : undefined)}
-                style={{ width: "100%" }}
-                getPopupContainer={(trigger) => trigger.parentElement!}
-              />
+              <Label htmlFor="h-time">Vaqt</Label>
+              <HabitTimeField id="h-time" value={time} onChange={setTime} />
+              <FieldError className="!mt-1" />
             </div>
             <div className="space-y-2">
-              <Label>Maqsad kunlar</Label>
+              <Label required>Maqsad muddati</Label>
               <InputNumber
                 min={1}
                 max={3650}
                 value={targetDays}
-                onChange={(val) => setTargetDays(Math.max(1, Number(val) || 1))}
+                onChange={(val) => setTargetDays(val === null ? null : Number(val))}
                 size="large"
                 addonAfter="kun"
                 style={{ width: "100%" }}
+                status={errors.targetDays ? "error" : undefined}
               />
+              <FieldError message={errors.targetDays} className="!mt-1" />
             </div>
           </div>
-        </div>
+          {/* Lets Enter submit; the visible buttons are in the footer. */}
+          <button type="submit" hidden />
+        </form>
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={saving}>Bekor qilish</Button>
-          <Button onClick={submit} disabled={!title.trim() || saving}>
+          <Button onClick={submit} disabled={saving}>
             {saving ? "Saqlanmoqda..." : habit ? "Saqlash" : "Yaratish"}
           </Button>
         </DialogFooter>

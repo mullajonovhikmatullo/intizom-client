@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useTheme } from "./ThemeProvider";
 import { logout, useCurrentUser } from "@/lib/auth";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 interface Props {
   /** Page name, announced to screen readers only; the header shows just the logo. */
@@ -44,8 +44,8 @@ export function AppHeader({ title }: Props) {
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border/60 bg-background/80 backdrop-blur-xl safe-top">
-      <div className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
+    <header className="sticky top-0 z-30 border-b glass-panel safe-top">
+      <div className="mx-auto mx-auto-snapped flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center">
           <BrandLogo />
           <h1 className="sr-only">{title}</h1>
@@ -58,7 +58,7 @@ export function AppHeader({ title }: Props) {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
-                  className="flex items-center gap-2 rounded-[9999px] pl-1 pr-2 py-1 outline-none transition-shadow duration-200 ease-out hover:shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] data-[state=open]:shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.5),0_0_0_3px_hsl(var(--primary)/0.12)] dark:hover:shadow-[inset_0_0_0_1px_hsl(var(--foreground)/0.45)] dark:data-[state=open]:shadow-[inset_0_0_0_1px_hsl(var(--foreground)/0.6)] focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex items-center gap-2 rounded-[9999px] p-1 sm:pr-2.5 outline-none transition-shadow duration-200 ease-out hover:shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)] data-[state=open]:shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.5),0_0_0_3px_hsl(var(--primary)/0.12)] dark:hover:shadow-[inset_0_0_0_1px_hsl(var(--foreground)/0.45)] dark:data-[state=open]:shadow-[inset_0_0_0_1px_hsl(var(--foreground)/0.6)] focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Foydalanuvchi menyusi"
                 >
                   <UserAvatar user={user} className="h-8 w-8" fallbackClassName="text-xs" />

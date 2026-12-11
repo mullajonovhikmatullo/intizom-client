@@ -1,5 +1,5 @@
-import { apiRequest } from "./api";
-import { Debt, DebtPayment } from "./types";
+import { apiPage, apiRequest } from "./api";
+import { Debt, DebtDirection, DebtPayment } from "./types";
 
 type DebtPayload = Omit<Debt, "id" | "createdAt" | "isPaid" | "payments">;
 type DebtPaymentPayload = Omit<DebtPayment, "id">;
@@ -11,6 +11,28 @@ interface DebtPaymentResponse {
 
 export async function fetchDebts() {
   return apiRequest<Debt[]>("/debts", { method: "GET" });
+}
+
+/** Newest first. */
+export async function fetchDebtPage(direction: DebtDirection, isPaid: boolean, offset: number, limit: number) {
+  return apiPage<Debt>("/debts", { direction, isPaid, offset, limit });
+}
+
+export interface DebtSideSummary {
+  unpaidCount: number;
+  paidCount: number;
+  /** Still owed on open debts (amount minus payments), per currency. */
+  remaining: { currency: string; amount: number }[];
+}
+
+export interface DebtSummary {
+  total: number;
+  borrowed: DebtSideSummary;
+  lent: DebtSideSummary;
+}
+
+export async function fetchDebtSummary() {
+  return apiRequest<DebtSummary>("/debts/summary", { method: "GET" });
 }
 
 export async function createDebt(data: DebtPayload) {

@@ -102,7 +102,7 @@ export function LoanCard({ loan, onEdit, onDelete, onTogglePaid }: Props) {
             {isDueSoon && (
               <span className="inline-flex items-center gap-1 rounded-full bg-warning/20 px-2 py-0.5 text-[10px] font-semibold text-warning-foreground">
                 <AlertTriangle className="h-3 w-3" />
-                {daysLeft === 0 ? "Bugun to'lash kuni" : "1 kun qoldi"}
+                {daysLeft === 0 ? "Bugun to'lov kuni" : "1 kun qoldi"}
               </span>
             )}
             {!isOverdue && !isDueSoon && (

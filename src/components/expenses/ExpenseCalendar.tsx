@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   startOfMonth, endOfMonth, startOfWeek, endOfWeek,
   eachDayOfInterval, isSameMonth, isSameDay, isAfter,
@@ -24,10 +24,19 @@ interface Props {
   expenses: Expense[];
   selected?: Date | null;
   onSelect?: (d: Date | null) => void;
+  /** Called with the first day of the month being shown, on mount and on every switch. */
+  onMonthChange?: (month: Date) => void;
 }
 
-export function ExpenseCalendar({ expenses, selected, onSelect }: Props) {
+export function ExpenseCalendar({ expenses, selected, onSelect, onMonthChange }: Props) {
   const [month, setMonth] = useState(new Date());
+  const monthKey = format(month, "yyyy-MM");
+
+  // The page loads expenses one month at a time; tell it which month is on screen.
+  useEffect(() => {
+    onMonthChange?.(startOfMonth(month));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthKey]);
   const today = new Date();
 
   // date → currency → total

@@ -1,3 +1,4 @@
+import { clearLayoutCache } from "./layout-cache";
 import { useSyncExternalStore } from "react";
 import { apiRequest } from "@/lib/api";
 
@@ -126,4 +127,5 @@ export async function register(name: string, email: string, password: string): P
 export function logout() {
   localStorage.removeItem(AUTH_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  clearLayoutCache();
 }

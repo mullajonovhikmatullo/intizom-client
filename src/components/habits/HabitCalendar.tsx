@@ -107,7 +107,7 @@ export function HabitCalendar({ habits, logs, selected, onSelect }: Props) {
                   type="button"
                   onClick={() => scrollMonths(-1)}
                   className="absolute inset-y-0 left-0 flex w-8 items-center justify-center bg-gradient-to-r from-card via-card/90 to-transparent text-muted-foreground transition-colors hover:text-foreground"
-                  aria-label="Oldingi oylarni ko‘rsatish"
+                  aria-label="Oldingi oylarni ko'rsatish"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -115,7 +115,7 @@ export function HabitCalendar({ habits, logs, selected, onSelect }: Props) {
                   type="button"
                   onClick={() => scrollMonths(1)}
                   className="absolute inset-y-0 right-0 flex w-8 items-center justify-center bg-gradient-to-l from-card via-card/90 to-transparent text-muted-foreground transition-colors hover:text-foreground"
-                  aria-label="Keyingi oylarni ko‘rsatish"
+                  aria-label="Keyingi oylarni ko'rsatish"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>

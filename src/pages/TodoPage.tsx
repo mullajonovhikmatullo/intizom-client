@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
+import { useInfiniteList } from "@/hooks/use-infinite-list";
+import { ListSentinel } from "@/components/ListSentinel";
 import { AppHeader } from "@/components/AppHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { RequiredMark } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/EmptyState";
-import { ListLoading, TabsLoading } from "@/components/DataLoading";
+import { SkeletonMask } from "@/components/SkeletonMask";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { recallLayout, rememberLayout } from "@/lib/layout-cache";
 import { StatCard } from "@/components/StatCard";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -14,7 +21,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Plus, Hourglass, Trash2, Pencil, Flag, CircleCheckBig, ListTodo, PartyPopper, CalendarClock } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { DatePicker } from "antd";
 import dayjs from "dayjs";
@@ -23,7 +30,7 @@ import { subscribeCreateItem } from "@/lib/ui-events";
 import {
   createTodo,
   deleteTodo as deleteTodoApi,
-  fetchTodos,
+  fetchTodoPage,
   setTodoDone,
   Todo,
   TodoPriority,
@@ -55,11 +62,91 @@ const PRIORITY_CLASS: Record<TodoPriority, string> = {
   high: "bg-destructive/10 text-destructive",
 };
 
+/** The server's order for open todos: nearest due date first, undated last, then newest. */
+function compareActive(a: Todo, b: Todo) {
+  if (a.dueDate !== b.dueDate) {
+    if (!a.dueDate) return 1;
+    if (!b.dueDate) return -1;
+    return a.dueDate.localeCompare(b.dueDate);
+  }
+  return b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+}
+
+/** The server's order for done todos: most recently completed first. */
+function compareDone(a: Todo, b: Todo) {
+  if (a.completedAt !== b.completedAt) {
+    if (!a.completedAt) return 1;
+    if (!b.completedAt) return -1;
+    return b.completedAt.localeCompare(a.completedAt);
+  }
+  return b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+}
+
+interface TodoLayout {
+  active: Todo[];
+  done: Todo[];
+  activeTotal: number;
+  doneTotal: number;
+}
+
+/** Rows kept for the next visit's loading state: one page, enough to fill a screen. */
+const LAYOUT_CACHE_ROWS = 20;
+const placeholderTodo = (id: string, title: string, dueDate?: string): Todo => ({
+  id, title, dueDate, priority: "medium", isDone: false, createdAt: "2026-01-01T00:00:00.000Z",
+});
+const PLACEHOLDER_LAYOUT: TodoLayout = {
+  active: [
+    placeholderTodo("placeholder-1", "Hisobotni tayyorlash", "2026-01-01"),
+    placeholderTodo("placeholder-2", "Kitob sotib olish"),
+    placeholderTodo("placeholder-3", "Shifokor qabuliga yozilish"),
+  ],
+  done: [],
+  activeTotal: 3,
+  doneTotal: 0,
+};
+
+const todoSchema = yup.object({
+  title: yup.string().trim().required("Sarlavhani kiriting").max(180, "Sarlavha juda uzun"),
+  note: yup.string().max(1000, "Izoh juda uzun"),
+});
+
+/** While the skeleton shows, the sentinel only holds its place and loads nothing. */
+const noSentinel = () => {};
+
+const fetchActivePage = (offset: number, limit: number) => fetchTodoPage(false, offset, limit);
+const fetchDonePage = (offset: number, limit: number) => fetchTodoPage(true, offset, limit);
+const onLoadError = (error: unknown) => showTodoError(error, "Rejalarni yuklab bo'lmadi");
+
 export default function TodoPage() {
-  const [todos, setTodos] = useState<Todo[]>([]);
-  const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Todo | null>(null);
+
+  // Each tab is its own server-paginated list that loads more as it is scrolled.
+  const active = useInfiniteList({ fetchPage: fetchActivePage, compare: compareActive, onError: onLoadError });
+  const done = useInfiniteList({ fetchPage: fetchDonePage, compare: compareDone, onError: onLoadError });
+  const loading = active.loading || done.loading;
+  const [tab, setTab] = useState("active");
+  const [doneSeen, setDoneSeen] = useState(false);
+  const openTab = (value: string) => {
+    setTab(value);
+    if (value === "done") setDoneSeen(true);
+  };
+
+  // While loading, the page draws what it showed last time under a skeleton mask,
+  // so the loading state already has the loaded layout. First visit: placeholders.
+  const [cached] = useState(() => recallLayout<TodoLayout>("todos") ?? PLACEHOLDER_LAYOUT);
+  useEffect(() => {
+    if (loading) return;
+    rememberLayout<TodoLayout>("todos", {
+      active: active.items.slice(0, LAYOUT_CACHE_ROWS),
+      done: done.items.slice(0, LAYOUT_CACHE_ROWS),
+      activeTotal: active.total,
+      doneTotal: done.total,
+    });
+  }, [loading, active.items, done.items, active.total, done.total]);
+  const view = loading
+    ? cached
+    : { active: active.items, done: done.items, activeTotal: active.total, doneTotal: done.total };
 
   useEffect(
     () =>
@@ -70,43 +157,11 @@ export default function TodoPage() {
     []
   );
 
-  useEffect(() => {
-    let alive = true;
-
-    const loadTodos = async () => {
-      try {
-        const remoteTodos = await fetchTodos();
-        if (alive) setTodos(remoteTodos);
-      } catch (error) {
-        if (alive) showTodoError(error, "Rejalarni yuklab bo'lmadi");
-      } finally {
-        if (alive) setLoading(false);
-      }
-    };
-
-    void loadTodos();
-
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const sortByDue = (arr: Todo[]) =>
-    [...arr].sort((a, b) => {
-      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-      if (a.dueDate) return -1;
-      if (b.dueDate) return 1;
-      return 0;
-    });
-
-  const active = useMemo(() => sortByDue(todos.filter((t) => !t.isDone)), [todos]);
-  const done = useMemo(() => todos.filter((t) => t.isDone), [todos]);
-
   const save = async (data: Omit<Todo, "id" | "createdAt" | "isDone" | "completedAt"> & { id?: string }) => {
     if (data.id) {
       try {
         const updated = await updateTodo(data.id, data);
-        setTodos((arr) => arr.map((t) => (t.id === updated.id ? updated : t)));
+        (updated.isDone ? done : active).update(updated);
         toast.success("Reja yangilandi");
       } catch (error) {
         showTodoError(error, "Rejani yangilab bo'lmadi");
@@ -117,7 +172,7 @@ export default function TodoPage() {
 
     try {
       const created = await createTodo(data);
-      setTodos((arr) => [created, ...arr]);
+      active.insert(created);
       toast.success("Reja qo'shildi");
     } catch (error) {
       showTodoError(error, "Rejani qo'shib bo'lmadi");
@@ -125,35 +180,33 @@ export default function TodoPage() {
     }
   };
 
-  const remove = async (id: string) => {
-    const previousTodos = todos;
-    setTodos((arr) => arr.filter((t) => t.id !== id));
+  const remove = async (todo: Todo) => {
+    const list = todo.isDone ? done : active;
+    const saved = list.snapshot();
+    list.remove(todo.id);
     try {
-      await deleteTodoApi(id);
+      await deleteTodoApi(todo.id);
       toast.success("Reja o'chirildi");
     } catch (error) {
-      setTodos(previousTodos);
+      list.restore(saved);
       showTodoError(error, "Rejani o'chirib bo'lmadi");
     }
   };
 
-  const toggle = async (id: string) => {
-    const current = todos.find((t) => t.id === id);
-    if (!current) return;
-    const nextDone = !current.isDone;
-    const previousTodos = todos;
-    setTodos((arr) =>
-      arr.map((t) =>
-        t.id === id
-          ? { ...t, isDone: nextDone, completedAt: nextDone ? new Date().toISOString() : undefined }
-          : t
-      )
-    );
+  /** Moves the todo to the other tab right away; puts it back if the server refuses. */
+  const toggle = async (todo: Todo) => {
+    const nextDone = !todo.isDone;
+    const [from, to] = nextDone ? [active, done] : [done, active];
+    const savedFrom = from.snapshot();
+    const savedTo = to.snapshot();
+    from.remove(todo.id);
+    to.insert({ ...todo, isDone: nextDone, completedAt: nextDone ? new Date().toISOString() : undefined });
     try {
-      const updated = await setTodoDone(id, nextDone);
-      setTodos((arr) => arr.map((t) => (t.id === id ? updated : t)));
+      const updated = await setTodoDone(todo.id, nextDone);
+      to.update(updated);
     } catch (error) {
-      setTodos(previousTodos);
+      from.restore(savedFrom);
+      to.restore(savedTo);
       showTodoError(error, "Reja holatini saqlab bo'lmadi");
     }
   };
@@ -163,17 +216,13 @@ export default function TodoPage() {
       <AppHeader title="Rejalar" />
 
       <div className="space-y-4 px-4 pt-4">
+        <SkeletonMask active={loading} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
-          <StatCard label="Bajarilmagan" value={active.length} icon={Hourglass} colorClass="text-primary" bgClass="bg-primary/10" />
-          <StatCard label="Bajarildi" value={done.length} icon={CircleCheckBig} colorClass="text-success" bgClass="bg-success/10" />
+          <StatCard label="Bajarilmagan" value={view.activeTotal} icon={Hourglass} colorClass="text-primary" bgClass="bg-primary/10" />
+          <StatCard label="Bajarildi" value={view.doneTotal} icon={CircleCheckBig} colorClass="text-success" bgClass="bg-success/10" />
         </div>
 
-        {loading ? (
-          <div>
-            <TabsLoading />
-            <ListLoading items={4} className="mt-3" />
-          </div>
-        ) : todos.length === 0 ? (
+        {view.activeTotal + view.doneTotal === 0 ? (
           <EmptyState
             icon={ListTodo}
             title="Hali rejalar yo'q"
@@ -185,66 +234,82 @@ export default function TodoPage() {
             }
           />
         ) : (
-          <Tabs defaultValue="active" className="w-full">
+          <Tabs value={tab} onValueChange={openTab} className="w-full">
             <TabsList className="grid w-full grid-cols-2 rounded-xl">
               <TabsTrigger value="active" className="rounded-lg">
                 <Hourglass className="mr-1.5 h-4 w-4 shrink-0" />
                 Bajarilmagan
-                {active.length > 0 && (
+                {view.activeTotal > 0 && (
                   <span className="ml-1.5 rounded-full bg-primary/20 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-                    {active.length}
+                    {view.activeTotal}
                   </span>
                 )}
               </TabsTrigger>
               <TabsTrigger value="done" className="rounded-lg">
                 <CircleCheckBig className="mr-1.5 h-4 w-4 shrink-0" />
                 Bajarildi
-                {done.length > 0 && (
+                {view.doneTotal > 0 && (
                   <span className="ml-1.5 rounded-full bg-success/20 px-1.5 py-0.5 text-[10px] font-semibold text-success">
-                    {done.length}
+                    {view.doneTotal}
                   </span>
                 )}
               </TabsTrigger>
             </TabsList>
 
             <TabsContent value="active" forceMount className="mt-3 space-y-2 data-[state=inactive]:hidden">
-              {active.length === 0 ? (
+              {view.active.length === 0 ? (
                 <p className="flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-card/50 p-4 text-center text-sm text-muted-foreground">
                   Bajarilmagan rejalar yo'q.
                   <PartyPopper className="h-4 w-4 shrink-0 text-primary" />
                 </p>
               ) : (
-                active.map((t) => (
+                view.active.map((t) => (
                   <TodoItem
                     key={t.id}
                     todo={t}
-                    onToggle={() => toggle(t.id)}
+                    onToggle={() => toggle(t)}
                     onEdit={() => { setEditing(t); setOpen(true); }}
-                    onDelete={() => remove(t.id)}
+                    onDelete={() => remove(t)}
                   />
                 ))
               )}
+              <ListSentinel
+                sentinelRef={loading ? noSentinel : active.sentinelRef}
+                hasMore={loading ? view.active.length < view.activeTotal : active.hasMore}
+                loadingMore={active.loadingMore}
+              />
             </TabsContent>
 
             <TabsContent value="done" forceMount className="mt-3 space-y-2 data-[state=inactive]:hidden">
-              {done.length === 0 ? (
+              {/* Drawn the first time it is opened, then kept: the page opens faster. */}
+              {doneSeen && (
+                <>
+              {view.done.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border bg-card/50 p-4 text-center text-sm text-muted-foreground">
                   Hozircha bajarilgan rejalar yo'q.
                 </p>
               ) : (
-                done.map((t) => (
+                view.done.map((t) => (
                   <TodoItem
                     key={t.id}
                     todo={t}
-                    onToggle={() => toggle(t.id)}
+                    onToggle={() => toggle(t)}
                     onEdit={() => { setEditing(t); setOpen(true); }}
-                    onDelete={() => remove(t.id)}
+                    onDelete={() => remove(t)}
                   />
                 ))
+              )}
+              <ListSentinel
+                sentinelRef={loading ? noSentinel : done.sentinelRef}
+                hasMore={loading ? view.done.length < view.doneTotal : done.hasMore}
+                loadingMore={done.loadingMore}
+              />
+                </>
               )}
             </TabsContent>
           </Tabs>
         )}
+        </SkeletonMask>
       </div>
 
       <TodoDialog open={open} onOpenChange={setOpen} todo={editing} onSave={save} />
@@ -346,21 +411,21 @@ function TodoDialog({
   const [saving, setSaving] = useState(false);
 
   // sync when opening
-  useMemo(() => {
+  const { errors, validate, reset } = useFormValidation(todoSchema, { title, note });
+
+  useEffect(() => {
     if (open) {
       setTitle(todo?.title ?? "");
       setNote(todo?.note ?? "");
       setPriority(todo?.priority ?? "medium");
       setDueDate(todo?.dueDate ?? "");
       setSaving(false);
+      reset();
     }
-  }, [open, todo]);
+  }, [open, todo, reset]);
 
   const submit = async () => {
-    if (!title.trim()) {
-      toast.error("Sarlavhani kiriting");
-      return;
-    }
+    if (!validate()) return;
     setSaving(true);
     try {
       await onSave({
@@ -385,19 +450,23 @@ function TodoDialog({
           <DialogTitle>{todo ? "Rejani tahrirlash" : "Yangi reja"}</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-3">
+        <form noValidate className="space-y-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Sarlavha</label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Masalan: Kitob o'qish" />
+            <label htmlFor="t-title" className="mb-1 block text-xs font-medium text-muted-foreground">Sarlavha<RequiredMark /></label>
+            <Input id="t-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Masalan: Kitob o'qish"
+              aria-invalid={!!errors.title} aria-describedby="t-title-error" />
+            <FieldError id="t-title-error" message={errors.title} />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Izoh (ixtiyoriy)</label>
-            <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Qo'shimcha tafsilotlar..." />
+            <label htmlFor="t-note" className="mb-1 block text-xs font-medium text-muted-foreground">Izoh</label>
+            <Textarea id="t-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Qo'shimcha tafsilotlar..."
+              aria-invalid={!!errors.note} />
+            <FieldError message={errors.note} />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Muhimlik</label>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">Muhimlik<RequiredMark /></label>
             <div className="grid grid-cols-3 gap-2">
               {(["low", "medium", "high"] as TodoPriority[]).map((p) => (
                 <button
@@ -418,7 +487,7 @@ function TodoDialog({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">Muddat (ixtiyoriy)</label>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">Muddat</label>
             <DatePicker
               value={dueDate ? dayjs(dueDate, "YYYY-MM-DD") : null}
               format="DD.MM.YYYY"
@@ -426,10 +495,10 @@ function TodoDialog({
               onChange={(val) => setDueDate(val ? val.format("YYYY-MM-DD") : "")}
               placeholder="Sanani tanlang"
               style={{ width: "100%" }}
-              getPopupContainer={(trigger) => trigger.parentElement!}
             />
           </div>
-        </div>
+          <button type="submit" hidden />
+        </form>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-xl" disabled={saving}>Bekor qilish</Button>

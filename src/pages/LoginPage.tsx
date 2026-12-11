@@ -6,10 +6,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { ApiError } from "@/lib/api";
 import { isAuthenticated, login } from "@/lib/auth";
 import { BrandLogo } from "@/components/BrandLogo";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { emailSchema } from "@/lib/validation";
+
+const loginSchema = yup.object({
+  email: emailSchema,
+  password: yup.string().required("Parolni kiriting"),
+});
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -18,6 +27,9 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  // The server's answer for a wrong email or password, shown under the password.
+  const [credentialsError, setCredentialsError] = useState<string>();
+  const { errors, validate } = useFormValidation(loginSchema, { email, password });
 
   if (isAuthenticated()) {
     return <Navigate to="/" replace />;
@@ -25,6 +37,7 @@ export default function LoginPage() {
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!validate()) return;
     setLoading(true);
     try {
       const user = await login(email.trim(), password, rememberMe);
@@ -32,7 +45,7 @@ export default function LoginPage() {
       navigate("/", { replace: true });
     } catch (error) {
       if (error instanceof ApiError && error.code === "INVALID_CREDENTIALS") {
-        toast.error("Email yoki parol noto'g'ri");
+        setCredentialsError("Email yoki parol noto'g'ri");
         return;
       }
 
@@ -43,7 +56,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-full flex flex-col items-center justify-center px-4 py-12 bg-background">
+    <div className="min-h-full flex flex-col items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-8 text-center">
           <h1 className="flex justify-center">
@@ -55,31 +68,34 @@ export default function LoginPage() {
         </div>
 
         <Card className="p-6">
-          <form onSubmit={onSubmit} className="space-y-4">
+          <form noValidate onSubmit={onSubmit} className="space-y-1">
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="email" required>Email</Label>
               <Input
                 id="email"
                 type="email"
                 placeholder="demo@discip.uz"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
+                onChange={(e) => { setEmail(e.target.value); setCredentialsError(undefined); }}
                 autoComplete="email"
+                aria-invalid={!!errors.email}
+                aria-describedby="email-error"
               />
+              <FieldError id="email-error" message={errors.email} className="!mt-1" />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="password">Parol</Label>
+              <Label htmlFor="password" required>Parol</Label>
               <div className="relative">
                 <Input
                   id="password"
                   type={showPassword ? "text" : "password"}
                   placeholder="••••••••"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
+                  onChange={(e) => { setPassword(e.target.value); setCredentialsError(undefined); }}
                   autoComplete="current-password"
                   className="pr-10"
+                  aria-invalid={!!(errors.password ?? credentialsError)}
+                  aria-describedby="password-error"
                 />
                 <button
                   type="button"
@@ -91,6 +107,7 @@ export default function LoginPage() {
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              <FieldError id="password-error" message={errors.password ?? credentialsError} className="!mt-1" />
             </div>
             <div className="flex items-center gap-2">
               <Checkbox
@@ -102,7 +119,7 @@ export default function LoginPage() {
                 Meni eslab qol
               </Label>
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="!mt-4 w-full" disabled={loading}>
               {loading ? "Kirilmoqda..." : "Kirish"}
             </Button>
           </form>

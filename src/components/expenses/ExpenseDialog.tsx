@@ -10,6 +10,10 @@ import { todayKey } from "@/lib/date";
 import { DatePicker, InputNumber } from "antd";
 import dayjs from "dayjs";
 import { useTheme } from "@/components/ThemeProvider";
+import * as yup from "yup";
+import { FieldError } from "@/components/ui/field-error";
+import { useFormValidation } from "@/hooks/use-form-validation";
+import { amountSchema, pastOrTodaySchema } from "@/lib/validation";
 
 interface Props {
   open: boolean;
@@ -18,6 +22,12 @@ interface Props {
   defaultDate?: string;
   onSave: (data: Omit<Expense, "id" | "createdAt"> & { id?: string }) => void | Promise<void>;
 }
+
+const expenseSchema = yup.object({
+  title: yup.string().trim().required("Nimaga sarflaganingizni yozing").max(180, "Matn juda uzun"),
+  amount: amountSchema,
+  date: pastOrTodaySchema("Kelajak sanasiga xarajat kiritib bo'lmaydi"),
+});
 
 const QUICK_TITLES = ["Nonushta", "Tushlik", "Kechki ovqat"];
 
@@ -34,6 +44,7 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
   const [category, setCategory] = useState<ExpenseCategory>("food");
   const [date, setDate] = useState(todayKey());
   const [saving, setSaving] = useState(false);
+  const { errors, validate, reset } = useFormValidation(expenseSchema, { title, amount, date });
 
   useEffect(() => {
     if (open) {
@@ -43,13 +54,14 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
       setCategory(expense?.category ?? "food");
       setDate(expense?.date ?? (defaultDate && defaultDate <= todayKey() ? defaultDate : todayKey()));
       setSaving(false);
+      reset();
     }
-  }, [open, expense, defaultDate, settings.currency]);
+  }, [open, expense, defaultDate, settings.currency, reset]);
 
   const isUsd = currency === "$";
 
   const submit = async () => {
-    if (!title.trim() || !amount || amount <= 0) return;
+    if (!validate() || amount === null) return;
     setSaving(true);
     try {
       await onSave({ id: expense?.id, title: title.trim(), amount, currency, category, date });
@@ -67,10 +79,12 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
         <DialogHeader>
           <DialogTitle>{expense ? "Xarajatni tahrirlash" : "Yangi xarajat"}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 pt-2">
+        <form noValidate className="space-y-3 pt-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div className="space-y-2">
-            <Label htmlFor="e-title">Nima sotib oldingiz?</Label>
-            <Input id="e-title" placeholder="mas. Qahva" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <Label htmlFor="e-title" required>Nimaga sarfladingiz?</Label>
+            <Input id="e-title" placeholder="mas. Tushlik, internet to'lovi" value={title} onChange={(e) => setTitle(e.target.value)}
+              aria-invalid={!!errors.title} aria-describedby="e-title-error" />
+            <FieldError id="e-title-error" message={errors.title} className="!mt-1" />
             <div className="flex flex-wrap gap-2">
               {QUICK_TITLES.map((t) => (
                 <button
@@ -95,7 +109,7 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label>Miqdor</Label>
+                <Label required>Miqdor</Label>
                 <div className="flex overflow-hidden rounded-lg border border-border">
                   {CURRENCIES.map((c) => (
                     <button
@@ -130,10 +144,12 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
                 addonAfter={!isUsd ? "so'm" : undefined}
                 size="large"
                 style={{ width: "100%" }}
+                status={errors.amount ? "error" : undefined}
               />
+              <FieldError message={errors.amount} className="!mt-1" />
             </div>
             <div className="space-y-2">
-              <Label>Sana</Label>
+              <Label required>Sana</Label>
               <DatePicker
                 value={dayjs(date, "YYYY-MM-DD")}
                 format="DD.MM.YYYY"
@@ -141,13 +157,14 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
                 onChange={(val) => setDate(val ? val.format("YYYY-MM-DD") : todayKey())}
                 disabledDate={(d) => d.isAfter(dayjs(), "day")}
                 style={{ width: "100%" }}
-                getPopupContainer={(trigger) => trigger.parentElement!}
                 allowClear={false}
+                status={errors.date ? "error" : undefined}
               />
+              <FieldError message={errors.date} className="!mt-1" />
             </div>
           </div>
           <div className="space-y-2">
-            <Label>Kategoriya</Label>
+            <Label required>Kategoriya</Label>
             <div className="grid grid-cols-4 gap-2">
               {CATEGORIES.map(({ value, label, icon: Icon }) => {
                 const active = value === category;
@@ -170,10 +187,11 @@ export function ExpenseDialog({ open, onOpenChange, expense, defaultDate, onSave
               })}
             </div>
           </div>
-        </div>
+          <button type="submit" hidden />
+        </form>
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={saving}>Bekor qilish</Button>
-          <Button onClick={submit} disabled={!title.trim() || !amount || amount <= 0 || saving}>
+          <Button onClick={submit} disabled={saving}>
             {saving ? "Saqlanmoqda..." : expense ? "Saqlash" : "Qo'shish"}
           </Button>
         </DialogFooter>

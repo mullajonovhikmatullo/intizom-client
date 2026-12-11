@@ -24,7 +24,7 @@ const App = () => (
       <AntdProvider>
         <TooltipProvider>
           <Toaster />
-          <Sonner position="top-center" />
+          <Sonner />
           <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
