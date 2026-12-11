@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { AntdProvider } from "@/components/AntdProvider";
 import AppLayout from "@/components/AppLayout";
+import { AppBackdrop } from "@/components/AppBackdrop";
 import HabitsPage from "./pages/HabitsPage";
 import ExpensesPage from "./pages/ExpensesPage";
 import StatsPage from "./pages/StatsPage";
@@ -23,6 +24,7 @@ const App = () => (
     <ThemeProvider>
       <AntdProvider>
         <TooltipProvider>
+          <AppBackdrop />
           <Toaster />
           <Sonner />
           <BrowserRouter>
